@@ -17,4 +17,5 @@
   - Vitest 단위 테스트 4개 파일 84개 통과, Playwright E2E 명세 10개 시나리오 추가, README와 GitHub Pages 배포 워크플로 추가.
   - ego lite 브라우저로 주요 흐름, 실제 WebM 녹화(1280×720 VP9·Opus, 30fps), 포스터·JSON 다운로드, PWA 오프라인 새로고침, 320px·모션 최소화를 확인했습니다.
 - GitHub 리포지토리 `WBmaker2/shadow-puppet-studio`를 만들고 GitHub Pages 자동 배포를 설정했습니다.
+  - 배포 워크플로가 Pages 사이트를 자동으로 활성화하도록 보완했습니다.
   - 배포 주소: https://wbmaker2.github.io/shadow-puppet-studio/
