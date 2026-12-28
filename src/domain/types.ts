@@ -2,6 +2,8 @@
 
 export const STAGE_W = 960;
 export const STAGE_H = 540;
+export const STAGE_CENTER_X = 480;
+export const STAGE_FLOOR_Y = 462;
 export const EXPORT_W = 1280;
 export const EXPORT_H = 720;
 
@@ -149,6 +151,18 @@ export type Project = {
 export type ProjectExport = Project & { format: "shadow-puppet" };
 
 export type SubtitleStyle = "basic" | "large";
+export type RecordingQuality = "standard" | "high";
+export type PlaybackRate = 0.5 | 1;
+
+export const RECORDING_BITRATES: Record<RecordingQuality, number> = {
+  standard: 3_000_000,
+  high: 5_000_000,
+};
+
+export const RECORDING_QUALITY_LABELS: Record<RecordingQuality, string> = {
+  standard: "표준 (3 Mbps · 작은 파일)",
+  high: "고화질 (5 Mbps · 선명한 화면)",
+};
 
 export type Settings = {
   volume: number;
@@ -156,6 +170,21 @@ export type Settings = {
   lastProjectId: string | null;
   subtitleStyle: SubtitleStyle;
   subtitleBgOpacity: number;
+  showOnionSkin: boolean;
+  recordingQuality: RecordingQuality;
+  onboardingSeen: boolean;
+  playbackRate: PlaybackRate;
+};
+
+export type OnionSkin = {
+  puppetId: string;
+  pose: PoseValue;
+  alpha: number;
+};
+
+export type SnapGuides = {
+  vertical?: number | null;
+  horizontal?: number | null;
 };
 
 /** 2D 아핀 변환: x' = a·x + c·y + e, y' = b·x + d·y + f */
@@ -174,6 +203,13 @@ export type RenderOptions = {
   livePoses?: Record<string, PoseValue>;
   selectedPuppetId?: string | null;
   selectedPartId?: string | null;
+  /** 함께 선택한 인형(외곽선을 함께 표시) */
+  selectedPuppetIds?: string[];
+  selectedPropId?: string | null;
+  /** 온전 스킨: 이전·다음 키프레임 포즈를 반투명 실루엣으로 합성 */
+  onionSkins?: OnionSkin[];
+  /** 드래그 중 중앙선·바닥선 스냅 안내선 */
+  guides?: SnapGuides | null;
   showTitle?: boolean;
   subtitleStyle?: SubtitleStyle;
   subtitleBgOpacity?: number;

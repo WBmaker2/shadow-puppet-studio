@@ -1,4 +1,5 @@
 import { EditorStore, EditorEvent } from "../app/store";
+import { STAGE_SETS } from "../data/stage-sets";
 import { clamp, roundTo } from "../domain/math";
 import {
   MAX_PROPS,
@@ -7,7 +8,7 @@ import {
   type Prop,
   type PropKind,
 } from "../domain/types";
-import { clear, errorMessage, h, withFocusPreserved } from "./dom";
+import { clear, errorMessage, h, makeSectionsCollapsible, withFocusPreserved } from "./dom";
 import { icon } from "./icons";
 
 export type PropPanelActions = {
@@ -47,6 +48,7 @@ export class PropPanel {
     withFocusPreserved(this.container, () => {
       clear(this.container);
       this.container.appendChild(this.build());
+      makeSectionsCollapsible(this.container);
     });
   }
 
@@ -71,6 +73,45 @@ export class PropPanel {
     const props = store.project.props;
     const sortedAsc = [...props].sort((a, b) => a.layer - b.layer);
     const selected = props.find((p) => p.id === store.selectedPropId) ?? null;
+
+    const stageSetSection = h(
+      "section",
+      { class: "panel-section", "aria-labelledby": "panel-stage-set-title" },
+      h(
+        "div",
+        { class: "panel-section-head" },
+        h("h3", { id: "panel-stage-set-title" }, "무대 세트"),
+        h("span", { class: "count-badge" }, "한 번에 꾸미기"),
+      ),
+      h(
+        "div",
+        { class: "stage-set-list" },
+        ...STAGE_SETS.map((set) =>
+          h(
+            "button",
+            {
+              type: "button",
+              class: "stage-set-btn",
+              id: `stage-set-${set.id}`,
+              "aria-label": `${set.title} 무대 세트 적용. ${set.description}`,
+              onclick: () => {
+                try {
+                  const changed = store.applyStageSet(set.background, set.props);
+                  this.actions.announce(
+                    changed ? `‘${set.title}’ 무대 세트를 적용했어요. 실행 취소로 되돌릴 수 있어요.` : `‘${set.title}’ 무대 세트가 이미 적용되어 있어요.`,
+                  );
+                } catch (error) {
+                  this.actions.onError(errorMessage(error));
+                }
+              },
+            },
+            h("strong", {}, set.title),
+            h("small", {}, set.description),
+          ),
+        ),
+      ),
+      h("p", { class: "panel-note compact" }, "배경 톤과 소품 구성을 한 번에 바꿔요. 인형은 그대로 남고, 실행 취소로 되돌릴 수 있어요."),
+    );
 
     const paletteButtons = PROP_KINDS.map((kind) =>
       h(
@@ -99,7 +140,11 @@ export class PropPanel {
       props.length >= MAX_PROPS
         ? h("p", { class: "panel-note" }, "소품은 최대 12개까지 놓을 수 있어요. 하나를 삭제한 뒤 다시 추가해 주세요.")
         : h("div", { class: "pill-grid" }, ...paletteButtons),
-      h("p", { class: "panel-note compact" }, "소품은 인형 뒤쪽에 그려집니다. ‘레이어’로 앞뒤 순서를 바꿀 수 있어요."),
+      h(
+        "p",
+        { class: "panel-note compact" },
+        "소품은 인형 뒤쪽에 그려집니다. 무대에서 소품을 직접 끌어 옮기고, 선택한 소품의 모서리 핸들을 끌면 크기를 조절할 수 있어요.",
+      ),
     );
 
     const frontFirst = [...sortedAsc].reverse();
@@ -309,6 +354,6 @@ export class PropPanel {
       );
     }
 
-    return h("div", { class: "panel-stack" }, paletteSection, listSection, ...selectedSections);
+    return h("div", { class: "panel-stack" }, stageSetSection, paletteSection, listSection, ...selectedSections);
   }
 }

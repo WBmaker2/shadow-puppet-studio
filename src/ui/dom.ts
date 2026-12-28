@@ -186,6 +186,51 @@ export function setCssVar(node: HTMLElement, name: string, value: string | numbe
   node.style.setProperty(name, String(value));
 }
 
+/** 접어 둔 인스펙터 섹션 키 (패널을 다시 그려도 접기 상태 유지) */
+const collapsedSections = new Set<string>();
+
+/**
+ * 인스펙터의 section.panel-section을 접기/펼치기 가능한 <details>로 바꾼다.
+ * 헤더(h3 + 배지)는 <summary>가 되고 나머지 내용은 본문으로 들어간다. 기본은 모두 펼쳐진 상태다.
+ */
+export function makeSectionsCollapsible(container: HTMLElement): void {
+  const sections = Array.from(container.querySelectorAll<HTMLElement>(".panel-stack > section.panel-section"));
+  for (const section of sections) {
+    const head = section.querySelector<HTMLElement>(":scope > .panel-section-head");
+    if (!head) continue;
+    const titleEl = head.querySelector<HTMLElement>("h3");
+    const key = titleEl?.id || titleEl?.textContent?.trim() || "section";
+    const details = document.createElement("details");
+    details.className = `${section.className} collapsible`;
+    details.open = !collapsedSections.has(key);
+    const labelledBy = section.getAttribute("aria-labelledby");
+    if (labelledBy) details.setAttribute("aria-labelledby", labelledBy);
+
+    const summary = document.createElement("summary");
+    summary.className = "panel-section-head";
+    while (head.firstChild) summary.appendChild(head.firstChild);
+    const caret = document.createElement("span");
+    caret.className = "collapse-caret";
+    caret.setAttribute("aria-hidden", "true");
+    summary.appendChild(caret);
+
+    const body = document.createElement("div");
+    body.className = "panel-section-body";
+    for (const child of Array.from(section.childNodes)) {
+      if (child === head) continue;
+      body.appendChild(child);
+    }
+
+    details.appendChild(summary);
+    details.appendChild(body);
+    section.replaceWith(details);
+    details.addEventListener("toggle", () => {
+      if (details.open) collapsedSections.delete(key);
+      else collapsedSections.add(key);
+    });
+  }
+}
+
 /* ───────────────────────── 공용 라이브·배너 ───────────────────────── */
 
 let globalAnnounceTimer = 0;

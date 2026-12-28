@@ -1,6 +1,5 @@
 import { EditorEvent, EditorStore } from "../app/store";
 import { clamp, formatClock, roundTime } from "../domain/math";
-import { keyframeNear } from "../domain/pose";
 import { buildRulerTicks } from "../domain/timeline";
 import { trackFor } from "../domain/puppet";
 import {
@@ -8,6 +7,7 @@ import {
   MAX_DURATION,
   MAX_KEYFRAMES,
   MIN_DURATION,
+  type Puppet,
   type PuppetTrack,
 } from "../domain/types";
 import { clear, errorMessage, h, setCssVar, withFocusPreserved } from "./dom";
@@ -30,12 +30,14 @@ const EFFECT_SHORT_LABELS: Record<string, string> = {
   bird: "새",
 };
 
+type ZoomLevel = 1 | 2 | 4;
+
 function pct(value: number): string {
   return `${clamp(value, 0, 1) * 100}%`;
 }
 
 /**
- * 타임라인: 눈금·스크러버·자막/효과/키프레임 레인·길이 입력.
+ * 타임라인: 눈금·스크러버·자막/효과/키프레임 레인·길이 입력·확대·전체 트랙 보기.
  * 재생 중 시각 변화는 DOM 전체를 다시 그리지 않고 플레이헤드와 활성 표시만 갱신한다.
  */
 export class TimelineView {
@@ -48,7 +50,10 @@ export class TimelineView {
   private scrubber: HTMLInputElement | null = null;
   private playhead: HTMLElement | null = null;
   private durationInput: HTMLInputElement | null = null;
+  private tracksViewport: HTMLElement | null = null;
   private currentTime = 0;
+  private zoom: ZoomLevel = 1;
+  private showAllTracks = false;
 
   constructor(container: HTMLElement, store: EditorStore, actions: TimelineActions) {
     this.container = container;
@@ -82,7 +87,34 @@ export class TimelineView {
     }
   };
 
-  /** 전체 재구성 (프로젝트·선택 변경 시) */
+  private cycleZoom(): void {
+    this.zoom = this.zoom === 1 ? 2 : this.zoom === 2 ? 4 : 1;
+    this.renderAll();
+    this.actions.announce(`타임라인을 ${this.zoom}배로 ${this.zoom === 1 ? "되돌렸어요" : "확대했어요"}.`);
+  }
+
+  private toggleAllTracks(): void {
+    this.showAllTracks = !this.showAllTracks;
+    this.renderAll();
+    this.actions.announce(
+      this.showAllTracks ? "모든 인형의 키프레임 트랙을 펼쳤어요." : "선택한 인형의 키프레임만 보여요.",
+    );
+  }
+
+  private scrollPlayheadIntoView(center: boolean): void {
+    const vp = this.tracksViewport;
+    if (!vp || this.zoom <= 1) return;
+    const duration = this.store.project.durationSec;
+    const innerWidth = vp.scrollWidth;
+    const x = duration > 0 ? clamp(this.store.currentTime / duration, 0, 1) * innerWidth : 0;
+    const left = vp.scrollLeft;
+    const right = left + vp.clientWidth;
+    if (center || x < left + 24 || x > right - 24) {
+      vp.scrollLeft = clamp(x - vp.clientWidth * (center ? 0.35 : 0.2), 0, Math.max(0, vp.scrollWidth - vp.clientWidth));
+    }
+  }
+
+  /** 전체 재구성 (프로젝트·선택·확대·트랙 보기 변경 시) */
   renderAll(): void {
     withFocusPreserved(this.container, () => {
       clear(this.container);
@@ -92,8 +124,12 @@ export class TimelineView {
       const current = store.currentTime;
       this.currentTime = current;
 
-      /* ── 머리말: 시간 표시 + 길이 입력 ── */
-      this.timeEl = h("strong", { class: "tl-time", id: "tl-time", "aria-live": "off" }, `${formatClock(current, 1)} / ${formatClock(duration, 1)}`);
+      /* ── 머리말: 시간 표시 + 길이 입력 + 도구 ── */
+      this.timeEl = h(
+        "strong",
+        { class: "tl-time", id: "tl-time", "aria-live": "off" },
+        `${formatClock(current, 1)} / ${formatClock(duration, 1)}`,
+      );
 
       this.durationInput = h("input", {
         type: "number",
@@ -111,21 +147,52 @@ export class TimelineView {
         },
       });
 
+      const zoomBtn = h(
+        "button",
+        {
+          type: "button",
+          id: "tl-zoom-btn",
+          class: "btn btn-ghost btn-xs tl-tool-btn",
+          "aria-label": `확대 ${this.zoom}× (누르면 2× → 4× → 1× 순서로 바뀜)`,
+          title: "타임라인 확대 (1× → 2× → 4×)",
+          onclick: () => this.cycleZoom(),
+        },
+        icon("zoom", 14),
+        `확대 ${this.zoom}×`,
+      );
+      const tracksBtn = h(
+        "button",
+        {
+          type: "button",
+          id: "tl-tracks-btn",
+          class: `btn btn-ghost btn-xs tl-tool-btn toggle-btn${this.showAllTracks ? " is-pressed" : ""}`,
+          "aria-pressed": this.showAllTracks ? "true" : "false",
+          title: "모든 인형의 키프레임 트랙 펼치기",
+          onclick: () => this.toggleAllTracks(),
+        },
+        icon("layers", 14),
+        this.showAllTracks ? "선택 인형만" : "전체 트랙",
+      );
+
       const header = h(
         "header",
         { class: "tl-head" },
+        h("div", { class: "tl-head-title" }, h("span", { class: "tl-kicker" }, "타임라인"), this.timeEl),
         h(
           "div",
-          { class: "tl-head-title" },
-          h("span", { class: "tl-kicker" }, "타임라인"),
-          this.timeEl,
-        ),
-        h(
-          "div",
-          { class: "tl-duration" },
-          h("label", { class: "tl-duration-label", for: "timeline-duration" }, "공연 길이"),
-          h("span", { class: "tl-duration-field" }, this.durationInput, h("span", { "aria-hidden": "true" }, "초")),
-          h("span", { class: "sr-only", id: "timeline-duration-hint" }, "5초에서 30초 사이. 줄이면 끝을 넘는 항목은 확인 후 정리됩니다."),
+          { class: "tl-head-tools" },
+          h(
+            "div",
+            { class: "tl-duration" },
+            h("label", { class: "tl-duration-label", for: "timeline-duration" }, "공연 길이"),
+            h("span", { class: "tl-duration-field" }, this.durationInput, h("span", { "aria-hidden": "true" }, "초")),
+            h(
+              "span",
+              { class: "sr-only", id: "timeline-duration-hint" },
+              "5초에서 30초 사이. 줄이면 끝을 넘는 항목은 확인 후 정리됩니다.",
+            ),
+          ),
+          h("div", { class: "tl-tools", role: "group", "aria-label": "타임라인 보기 도구" }, zoomBtn, tracksBtn),
         ),
       );
 
@@ -226,102 +293,172 @@ export class TimelineView {
         }),
       );
 
-      /* ── 선택한 인형의 키프레임 레인 ── */
+      /* ── 키프레임 레인 (선택 인형만 또는 전체 인형) ── */
       const selectedPuppet = project.puppets.find((p) => p.id === store.selectedPuppetId) ?? null;
       const selectedTrack: PuppetTrack | undefined = selectedPuppet ? trackFor(project, selectedPuppet.id) : undefined;
-      const kfButtons: HTMLButtonElement[] = [];
-      const handleKeyframeKeydown = (event: KeyboardEvent, keyframeId: string, timeSec: number) => {
-        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-        event.preventDefault();
-        event.stopPropagation();
-        const delta = (event.key === "ArrowRight" ? 0.1 : -0.1) * (event.shiftKey ? 10 : 1);
-        const next = roundTime(clamp(timeSec + delta, 0, duration));
-        if (next === timeSec) return;
-        try {
-          const moved = this.store.moveKeyframe(keyframeId, next);
-          this.actions.announce(`키프레임을 ${moved.toFixed(2)}초로 옮겼어요.`);
-        } catch (error) {
-          this.actions.onError(errorMessage(error));
+      const labels: HTMLElement[] = [
+        h("div", { class: "tl-label-spacer ruler" }),
+        h("div", { class: "tl-label-spacer scrub" }),
+        h("div", { class: "tl-label lane-subs" }, "자막"),
+        h("div", { class: "tl-label lane-fx" }, "효과음"),
+      ];
+      const laneRows: HTMLElement[] = [
+        h("div", { class: "tl-lane tl-lane-subs", role: "group", "aria-label": "자막 구간" }, subtitleLane),
+        h("div", { class: "tl-lane tl-lane-fx", role: "group", "aria-label": "효과음 시각" }, fxLane),
+      ];
+
+      if (!this.showAllTracks) {
+        const kfButtons: HTMLButtonElement[] = [];
+        for (const kf of selectedTrack?.keyframes ?? []) {
+          const button = h(
+            "button",
+            {
+              type: "button",
+              class: "kf-marker",
+              "data-kf-id": kf.id,
+              "data-kf-time": String(kf.timeSec),
+              "data-focus-key": `kf-${kf.id}`,
+              title: `${kf.timeSec.toFixed(2)}초 키프레임 · ${kf.easing === "linear" ? "일정하게" : "부드럽게"}`,
+              "aria-label": `키프레임 ${kf.timeSec.toFixed(2)}초. 드래그하거나 좌우 방향키로 옮길 수 있어요`,
+              onkeydown: (event: KeyboardEvent) => this.handleKeyframeKeydown(event, kf.id, kf.timeSec),
+            },
+            icon("diamond", 14),
+          );
+          setCssVar(button, "left", pct(kf.timeSec / duration));
+          this.attachKeyframeDrag(button, kf.id, kf.timeSec, duration);
+          kfButtons.push(button);
         }
-      };
-      for (const kf of selectedTrack?.keyframes ?? []) {
-        const button = h(
-          "button",
-          {
-            type: "button",
-            class: `kf-marker${keyframeNear(selectedTrack, kf.timeSec, 0.02) && Math.abs(current - kf.timeSec) <= 0.02 ? " is-current" : ""}`,
-            "data-kf-id": kf.id,
-            "data-focus-key": `kf-${kf.id}`,
-            title: `${kf.timeSec.toFixed(2)}초 키프레임 · ${kf.easing === "linear" ? "일정하게" : "부드럽게"}`,
-            "aria-label": `키프레임 ${kf.timeSec.toFixed(2)}초. 드래그하거나 좌우 방향키로 옮길 수 있어요`,
-            onkeydown: (event: KeyboardEvent) => handleKeyframeKeydown(event, kf.id, kf.timeSec),
-          },
-          icon("diamond", 14),
+        const kfLaneChildren: (HTMLElement | null)[] = [...kfButtons];
+        if (!selectedPuppet) {
+          kfLaneChildren.push(h("span", { class: "lane-empty" }, "인형을 선택하면 키프레임이 여기에 보여요"));
+        } else if (!selectedTrack || selectedTrack.keyframes.length === 0) {
+          kfLaneChildren.push(
+            h("span", { class: "lane-empty" }, `‘${selectedPuppet.name}’의 키프레임이 아직 없어요. 포즈를 만든 뒤 K를 누르세요`),
+          );
+        }
+        labels.push(
+          h(
+            "div",
+            { class: "tl-label lane-kf" },
+            h("span", {}, "키프레임"),
+            selectedPuppet ? h("small", {}, `${selectedTrack?.keyframes.length ?? 0}/${MAX_KEYFRAMES}`) : null,
+          ),
         );
-        setCssVar(button, "left", pct(kf.timeSec / duration));
-        this.attachKeyframeDrag(button, kf.id, kf.timeSec, duration);
-        kfButtons.push(button);
+        laneRows.push(
+          h(
+            "div",
+            { class: "tl-lane tl-lane-kf", role: "group", "aria-label": "선택한 인형의 키프레임" },
+            h("div", { class: "tl-lane-track" }, ...kfLaneChildren),
+          ),
+        );
+      } else if (project.puppets.length === 0) {
+        labels.push(h("div", { class: "tl-label lane-kf" }, h("span", {}, "키프레임")));
+        laneRows.push(
+          h(
+            "div",
+            { class: "tl-lane tl-lane-kf", role: "group", "aria-label": "전체 인형 키프레임" },
+            h("div", { class: "tl-lane-track" }, h("span", { class: "lane-empty" }, "무대에 인형이 없어요")),
+          ),
+        );
+      } else {
+        for (const puppet of project.puppets) {
+          const puppetTrack = trackFor(project, puppet.id);
+          const isPrimary = puppet.id === store.selectedPuppetId;
+          const isGroup = store.groupPuppetIds.includes(puppet.id);
+          labels.push(
+            h(
+              "div",
+              { class: `tl-label lane-kf${isPrimary ? " is-primary-lane" : ""}`, title: puppet.name },
+              h("span", { class: "puppet-lane-name" }, puppet.name),
+              h("small", {}, `${puppetTrack?.keyframes.length ?? 0}/${MAX_KEYFRAMES}`),
+            ),
+          );
+          const markers = (puppetTrack?.keyframes ?? []).map((kf) => {
+            const marker = h(
+              "button",
+              {
+                type: "button",
+                class: `kf-marker kf-summary-marker${isPrimary ? " is-primary-lane" : ""}${isGroup ? " is-group-lane" : ""}`,
+                "data-kf-id": kf.id,
+                "data-kf-time": String(kf.timeSec),
+                "data-kf-puppet": puppet.id,
+                title: `${puppet.name} · ${kf.timeSec.toFixed(2)}초 키프레임`,
+                "aria-label": `${puppet.name} 키프레임 ${kf.timeSec.toFixed(2)}초. 누르면 이 인형을 선택하고 이동합니다`,
+                onclick: () => this.selectPuppetFromSummary(puppet, kf.timeSec),
+              },
+              icon("diamond", 13),
+            );
+            setCssVar(marker, "left", pct(kf.timeSec / duration));
+            return marker;
+          });
+          const children: (HTMLElement | null)[] = [...markers];
+          if (markers.length === 0) children.push(h("span", { class: "lane-empty compact" }, "키프레임 없음"));
+          laneRows.push(
+            h(
+              "div",
+              { class: `tl-lane tl-lane-kf${isPrimary ? " is-primary-lane" : ""}`, role: "group", "aria-label": `${puppet.name} 키프레임` },
+              h("div", { class: "tl-lane-track" }, ...children),
+            ),
+          );
+        }
       }
-      const kfLaneChildren: (HTMLElement | null)[] = [...kfButtons];
-      if (!selectedPuppet) {
-        kfLaneChildren.push(h("span", { class: "lane-empty" }, "인형을 선택하면 키프레임이 여기에 보여요"));
-      } else if (!selectedTrack || selectedTrack.keyframes.length === 0) {
-        kfLaneChildren.push(h("span", { class: "lane-empty" }, `‘${selectedPuppet.name}’의 키프레임이 아직 없어요. 포즈를 만든 뒤 K를 누르세요`));
-      }
-      const kfLane = h("div", { class: "tl-lane-track" }, ...kfLaneChildren);
 
       /* ── 트랙 영역 + 플레이헤드 ── */
       this.playhead = h("div", { class: "tl-playhead", "aria-hidden": "true" }, h("span", { class: "tl-playhead-head" }));
       setCssVar(this.playhead, "left", pct(current / duration));
 
-      const tracks = h(
+      const tracks = h("div", { class: "tl-tracks" }, ruler, scrubRow, ...laneRows, this.playhead);
+      tracks.style.minWidth = `${this.zoom * 100}%`;
+      this.tracksViewport = h(
         "div",
-        { class: "tl-tracks" },
-        ruler,
-        scrubRow,
-        h("div", { class: "tl-lane tl-lane-subs", "aria-label": "자막 구간" }, subtitleLane),
-        h("div", { class: "tl-lane tl-lane-fx", "aria-label": "효과음 시각" }, fxLane),
-        h("div", { class: "tl-lane tl-lane-kf", "aria-label": "선택한 인형의 키프레임" }, kfLane),
-        this.playhead,
+        { class: `tl-tracks-viewport${this.zoom > 1 ? " is-zoomed" : ""}` },
+        tracks,
       );
-
-      const labels = h(
-        "div",
-        { class: "tl-labels", "aria-hidden": "true" },
-        h("div", { class: "tl-label-spacer ruler" }),
-        h("div", { class: "tl-label-spacer scrub" }),
-        h("div", { class: "tl-label lane-subs" }, "자막"),
-        h("div", { class: "tl-label lane-fx" }, "효과음"),
-        h(
-          "div",
-          { class: "tl-label lane-kf" },
-          h("span", {}, "키프레임"),
-          selectedPuppet ? h("small", {}, `${selectedTrack?.keyframes.length ?? 0}/${MAX_KEYFRAMES}`) : null,
-        ),
-      );
-
-      const body = h("div", { class: "tl-body" }, labels, tracks);
+      const labelsCol = h("div", { class: "tl-labels", "aria-hidden": "true" }, ...labels);
+      const body = h("div", { class: `tl-body${this.zoom > 1 ? " is-zoomed" : ""}` }, labelsCol, this.tracksViewport);
 
       const help = h(
         "p",
         { class: "tl-help" },
-        "키프레임을 좌우로 끌어 시각을 옮길 수 있어요. 선택한 키프레임은 ←/→(0.1초), Shift+←/→(1초)로도 옮깁니다. 키프레임 12개까지 저장됩니다.",
+        "키프레임을 좌우로 끌어 시각을 옮길 수 있어요(기본 0.1초 스냅, Alt를 누르면 0.01초). 선택한 키프레임은 ←/→(0.1초), Shift+←/→(1초)로도 옮깁니다. ‘전체 트랙’을 켜면 다른 인형의 키프레임을 눌러 선택할 수 있어요.",
       );
 
-      const panel = h(
-        "section",
-        { class: "timeline-panel", "aria-label": "타임라인" },
-        header,
-        body,
-        help,
-      );
+      const panel = h("section", { class: "timeline-panel", "aria-label": "타임라인" }, header, body, help);
       this.container.appendChild(panel);
     });
 
     this.updateTime(this.store.currentTime);
+    if (this.zoom > 1) this.scrollPlayheadIntoView(true);
   }
 
-  private attachKeyframeDrag(button: HTMLButtonElement, keyframeId: string, originalTime: number, duration: number): void {
+  private selectPuppetFromSummary(puppet: Puppet, timeSec: number): void {
+    this.store.selectPuppet(puppet.id);
+    this.actions.seek(timeSec);
+    this.actions.announce(`${puppet.name} 인형을 선택하고 ${timeSec.toFixed(2)}초로 이동했어요.`);
+  }
+
+  private handleKeyframeKeydown(event: KeyboardEvent, keyframeId: string, timeSec: number): void {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    event.stopPropagation();
+    const duration = this.store.project.durationSec;
+    const delta = (event.key === "ArrowRight" ? 0.1 : -0.1) * (event.shiftKey ? 10 : 1);
+    const next = roundTime(clamp(timeSec + delta, 0, duration));
+    if (next === timeSec) return;
+    try {
+      const moved = this.store.moveKeyframe(keyframeId, next);
+      this.actions.announce(`키프레임을 ${moved.toFixed(2)}초로 옮겼어요.`);
+    } catch (error) {
+      this.actions.onError(errorMessage(error));
+    }
+  }
+
+  private attachKeyframeDrag(
+    button: HTMLButtonElement,
+    keyframeId: string,
+    originalTime: number,
+    duration: number,
+  ): void {
     button.addEventListener("pointerdown", (event: PointerEvent) => {
       if (event.pointerType === "mouse" && event.button !== 0) return;
       const lane = button.parentElement;
@@ -344,9 +481,14 @@ export class TimelineView {
         if (!dragging && Math.abs(moveEvent.clientX - startX) < 4) return;
         dragging = true;
         const ratio = rect.width > 0 ? clamp((moveEvent.clientX - rect.left) / rect.width, 0, 1) : 0;
-        previewTime = roundTime(clamp(ratio * duration, 0, duration));
+        const raw = ratio * duration;
+        // 기본은 0.1초 자석 스냅, Alt를 누르면 0.01초 정밀 이동
+        previewTime = moveEvent.altKey
+          ? roundTime(raw)
+          : roundTime(clamp(Math.round(raw * 10) / 10, 0, duration));
         setCssVar(button, "left", pct(previewTime / duration));
         button.classList.add("is-dragging");
+        button.title = `${previewTime.toFixed(2)}초로 이동`;
       };
       const finish = (commit: boolean) => {
         button.removeEventListener("pointermove", onMove);
@@ -405,13 +547,8 @@ export class TimelineView {
     }
     if (raw === currentDuration) return;
     const applied = await this.actions.requestDurationChange(raw);
-    const latest = this.store.project.durationSec;
-    if (!applied) {
-      input.value = String(latest);
-    } else {
-      input.value = String(latest);
-      input.focus({ preventScroll: true });
-    }
+    input.value = String(this.store.project.durationSec);
+    if (applied) input.focus({ preventScroll: true });
   }
 
   /** 재생·스크러버 이동 시 전체 재렌더 없이 갱신 */
@@ -434,14 +571,12 @@ export class TimelineView {
     for (const block of this.container.querySelectorAll<HTMLElement>(".cue-block")) {
       const id = block.dataset.cueId;
       const cue = project.subtitles.find((c) => c.id === id);
-      const active = Boolean(cue && time >= cue.startSec && time < cue.endSec);
-      block.classList.toggle("is-active", active);
+      block.classList.toggle("is-active", Boolean(cue && time >= cue.startSec && time < cue.endSec));
     }
-    for (const marker of this.container.querySelectorAll<HTMLElement>(".kf-marker")) {
-      const id = marker.dataset.kfId;
-      const track = project.tracks.find((t) => t.puppetId === store.selectedPuppetId);
-      const kf = track?.keyframes.find((k) => k.id === id);
-      marker.classList.toggle("is-current", Boolean(kf && Math.abs(kf.timeSec - time) <= 0.02));
+    for (const marker of this.container.querySelectorAll<HTMLElement>(".kf-marker[data-kf-time]")) {
+      const kfTime = Number(marker.dataset.kfTime);
+      marker.classList.toggle("is-current", Number.isFinite(kfTime) && Math.abs(kfTime - time) <= 0.02);
     }
+    if (this.zoom > 1) this.scrollPlayheadIntoView(false);
   }
 }

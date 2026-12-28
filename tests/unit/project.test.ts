@@ -63,10 +63,23 @@ describe("프로젝트 기본값·복제", () => {
   });
 });
 
-describe("템플릿 3종", () => {
-  it("템플릿은 해와 달·심청의 바다·용감한 작은 새 3종이다", () => {
-    expect(TEMPLATE_DEFS.map((t) => t.title)).toEqual(["해와 달", "심청의 바다", "용감한 작은 새"]);
-    expect(TEMPLATE_DEFS.map((t) => t.durationSec)).toEqual([15, 20, 15]);
+describe("템플릿 6종", () => {
+  it("대표 3종과 추가 3종(고양이와 등불·별을 지키는 용·가을 소풍)이 있다", () => {
+    expect(TEMPLATE_DEFS.map((t) => t.title)).toEqual([
+      "해와 달",
+      "심청의 바다",
+      "용감한 작은 새",
+      "고양이와 등불",
+      "별을 지키는 용",
+      "가을 소풍",
+    ]);
+    expect(TEMPLATE_DEFS.map((t) => t.durationSec)).toEqual([15, 20, 15, 15, 15, 15]);
+    // 홈 대표 영역은 앞의 3종만 크게 보여 주고, 나머지는 갤러리에서 본다.
+    expect(TEMPLATE_DEFS.filter((t) => t.featured).map((t) => t.id)).toEqual([
+      "sun-moon",
+      "simcheong-sea",
+      "brave-bird",
+    ]);
   });
 
   it.each(TEMPLATE_DEFS.map((def) => [def.title, def.id] as const))(

@@ -4,7 +4,15 @@ import {
   scheduleEffect,
 } from "../audio/effects";
 import { formatClock } from "../domain/math";
-import { EXPORT_H, EXPORT_W, type Project, type Settings } from "../domain/types";
+import {
+  EXPORT_H,
+  EXPORT_W,
+  RECORDING_BITRATES,
+  RECORDING_QUALITY_LABELS,
+  type Project,
+  type RecordingQuality,
+  type Settings,
+} from "../domain/types";
 import { buildRecordingFilename, downloadBlob } from "../export/download";
 import { extensionForMime, getRecordingSupport } from "../export/video";
 import { renderFrame } from "../render/render-frame";
@@ -91,6 +99,11 @@ export function openRecordDialog(opts: { project: Project; settings: Settings })
   const liveEl = h("p", { class: "sr-only", id: "record-live", "aria-live": "assertive", "aria-atomic": "true" });
   const errorEl = h("p", { class: "field-error record-error", id: "record-error", role: "alert", hidden: true });
   const resultEl = h("p", { class: "record-result", id: "record-result", role: "status", hidden: true });
+  const perfNote = h(
+    "p",
+    { class: "record-perf-note", id: "record-perf-note", role: "status", hidden: true },
+    "화면이 복잡해 녹화 프레임이 줄고 있어요. ‘표준’ 화질을 선택하면 더 안정적으로 녹화할 수 있어요.",
+  );
 
   /* 옵션 */
   const audioSupported = getAudioCtor() !== null;
@@ -115,10 +128,36 @@ export function openRecordDialog(opts: { project: Project; settings: Settings })
     checked: false,
     disabled: !audioSupported,
   }) as HTMLInputElement;
+  const qualitySelect = h(
+    "select",
+    {
+      id: "record-quality",
+      class: "select",
+      "aria-describedby": "record-quality-hint",
+    },
+    ...(["high", "standard"] as RecordingQuality[]).map((quality) =>
+      h(
+        "option",
+        { value: quality, selected: settings.recordingQuality === quality },
+        RECORDING_QUALITY_LABELS[quality],
+      ),
+    ),
+  ) as HTMLSelectElement;
   const optionsFieldset = h(
     "fieldset",
     { class: "record-options", id: "record-options" },
     h("legend", {}, "녹화 옵션"),
+    h(
+      "div",
+      { class: "field-col record-quality-field" },
+      h("label", { class: "field-label small", for: "record-quality" }, "녹화 화질"),
+      qualitySelect,
+      h(
+        "p",
+        { class: "field-hint", id: "record-quality-hint" },
+        "1280×720·30fps로 녹화해요. 고화질은 더 선명하지만 파일이 커지고 기기 부담이 커요.",
+      ),
+    ),
     h(
       "div",
       { class: "field-check compact" },
@@ -208,6 +247,7 @@ export function openRecordDialog(opts: { project: Project; settings: Settings })
       { class: "record-note" },
       "녹화 영상은 이 기기에만 저장되며 서버로 전송되지 않아요. 3·2·1 카운트다운 뒤 처음부터 끝까지 1배속으로 녹화합니다. 녹화 중에는 탭을 바꾸지 마세요.",
     ),
+    perfNote,
     resultEl,
     errorEl,
   );
@@ -231,6 +271,10 @@ export function openRecordDialog(opts: { project: Project; settings: Settings })
   let startedAt = 0;
   let timerLastUpdate = 0;
   let lastElapsed = 0;
+  let nextDrawAt = 0;
+  let framesDrawn = 0;
+  let lastPerfCheck = 0;
+  let perfWarned = false;
   let finalBlob: Blob | null = null;
   let finalFilename = "";
   let finalMime = support.mimeType ?? "video/webm";
@@ -427,6 +471,7 @@ export function openRecordDialog(opts: { project: Project; settings: Settings })
     resolve?.(false);
     stopMic();
     closeAudioGraph();
+    perfNote.hidden = true;
     if (closeAfter || disposed) return;
     if (phase === "countdown") {
       phase = "idle";
@@ -447,6 +492,8 @@ export function openRecordDialog(opts: { project: Project; settings: Settings })
     }
     clearError();
     setResult(null);
+    perfNote.hidden = true;
+    perfWarned = false;
     finalBlob = null;
     finalFilename = "";
     interruptedNotice = null;
@@ -575,9 +622,10 @@ export function openRecordDialog(opts: { project: Project; settings: Settings })
       }
 
       recorderStream = new MediaStream(tracks);
+      const quality: RecordingQuality = qualitySelect.value === "standard" ? "standard" : "high";
       const recorder = new MediaRecorder(recorderStream, {
         mimeType: finalMime,
-        videoBitsPerSecond: 5_000_000,
+        videoBitsPerSecond: RECORDING_BITRATES[quality],
         audioBitsPerSecond: 128_000,
       });
       mediaRecorder = recorder;
@@ -602,6 +650,12 @@ export function openRecordDialog(opts: { project: Project; settings: Settings })
       startedAt = performance.now();
       timerLastUpdate = 0;
       lastElapsed = 0;
+      // 고정 30fps 스케줄: rAF는 시간만 확인하고 실제 캔버스 렌더는 33.3ms마다 한 번만 한다.
+      nextDrawAt = startedAt + 1000 / 30;
+      framesDrawn = 1;
+      lastPerfCheck = startedAt + 2500;
+      perfWarned = false;
+      perfNote.hidden = true;
       updateUi();
       announce("녹화를 시작합니다.");
       renderAt(0);
@@ -641,10 +695,25 @@ export function openRecordDialog(opts: { project: Project; settings: Settings })
       stopRecording();
       return;
     }
-    renderAt(elapsed);
+    if (now >= nextDrawAt) {
+      renderAt(elapsed);
+      framesDrawn += 1;
+      nextDrawAt += 1000 / 30;
+      // 기기가 잠깐 느려진 경우 밀린 프레임을 한꺼번에 그리지 않고 다음 30fps 박자로 맞춘다.
+      if (nextDrawAt < now - 1000 / 30) nextDrawAt = now + 1000 / 30;
+    }
     if (now - timerLastUpdate >= 100) {
       timerLastUpdate = now;
       updateTimerDom(elapsed);
+    }
+    if (!perfWarned && now >= lastPerfCheck && elapsed > 2.5) {
+      const fps = framesDrawn / elapsed;
+      if (fps < 22) {
+        perfWarned = true;
+        perfNote.hidden = false;
+        announce("녹화 프레임이 줄고 있어요. 표준 화질을 선택하면 더 안정적으로 녹화할 수 있어요.");
+      }
+      lastPerfCheck = now + 1500;
     }
     rafId = requestAnimationFrame(tickRecording);
   }
@@ -676,6 +745,7 @@ export function openRecordDialog(opts: { project: Project; settings: Settings })
     const blob = new Blob(chunks, { type: mime });
     const secondsRecorded = phase === "finishing" ? lastElapsed : duration;
     const notice = interruptedNotice;
+    perfNote.hidden = true;
     cleanupRecordingResources();
     if (disposed) return;
 
@@ -720,6 +790,7 @@ export function openRecordDialog(opts: { project: Project; settings: Settings })
   }
 
   function handleRecordingFailure(message: string): void {
+    perfNote.hidden = true;
     cleanupRecordingResources();
     if (disposed) return;
     phase = "idle";

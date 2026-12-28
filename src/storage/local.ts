@@ -17,6 +17,10 @@ export const DEFAULT_SETTINGS: Settings = {
   lastProjectId: null,
   subtitleStyle: "basic",
   subtitleBgOpacity: 0.84,
+  showOnionSkin: false,
+  recordingQuality: "high",
+  onboardingSeen: false,
+  playbackRate: 1,
 };
 
 export class SavedPuppetLimitError extends Error {
@@ -48,7 +52,25 @@ function sanitizeSettings(raw: unknown): Settings {
   const subtitleBgOpacity = typeof obj.subtitleBgOpacity === "number" && Number.isFinite(obj.subtitleBgOpacity)
     ? clamp(obj.subtitleBgOpacity, 0.8, 1)
     : DEFAULT_SETTINGS.subtitleBgOpacity;
-  return { volume, defaultSoundEnabled, lastProjectId, subtitleStyle, subtitleBgOpacity };
+  const showOnionSkin = typeof obj.showOnionSkin === "boolean"
+    ? obj.showOnionSkin
+    : DEFAULT_SETTINGS.showOnionSkin;
+  const recordingQuality = obj.recordingQuality === "standard" ? "standard" : "high";
+  const onboardingSeen = typeof obj.onboardingSeen === "boolean"
+    ? obj.onboardingSeen
+    : DEFAULT_SETTINGS.onboardingSeen;
+  const playbackRate = obj.playbackRate === 0.5 ? 0.5 : 1;
+  return {
+    volume,
+    defaultSoundEnabled,
+    lastProjectId,
+    subtitleStyle,
+    subtitleBgOpacity,
+    showOnionSkin,
+    recordingQuality,
+    onboardingSeen,
+    playbackRate,
+  };
 }
 
 export function loadSettings(): Settings {
@@ -114,6 +136,14 @@ export function saveSavedPuppet(puppet: Puppet): Puppet[] {
 
 export function deleteSavedPuppet(id: string): Puppet[] {
   const list = loadSavedPuppets().filter((p) => p.id !== id);
+  persistSavedPuppets(list);
+  return list;
+}
+
+/** 전체 백업 복원용: 보관함 목록을 통째로 교체한다. */
+export function replaceSavedPuppets(puppets: Puppet[]): Puppet[] {
+  if (puppets.length > MAX_SAVED_PUPPETS) throw new SavedPuppetLimitError();
+  const list = puppets.map((puppet) => validatePuppetInput(puppet));
   persistSavedPuppets(list);
   return list;
 }

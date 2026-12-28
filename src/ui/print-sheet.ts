@@ -2,7 +2,7 @@ import { basePose, computePuppetBounds, getJointHandles, solvePose } from "../do
 import { applyTransform } from "../domain/puppet";
 import { drawPuppet } from "../render/puppet-draw";
 import { createPreset, type PresetKey } from "../data/presets";
-import type { PoseValue } from "../domain/types";
+import { ENGLISH_KIT, OBSERVATION_CHECKLIST, RUBRIC } from "../data/guide";
 import { h, clear } from "./dom";
 
 function ensurePrintRoot(): HTMLElement {
@@ -70,12 +70,235 @@ const PATTERN_PAGES: { key: PresetKey; label: string; hint: string }[] = [
   { key: "rabbit", label: "토끼", hint: "머리·몸통·귀 2개·팔 2개·발 2개·꼬리" },
   { key: "bird", label: "새", hint: "머리·몸통·부리·날개·꼬리·다리 2개" },
   { key: "tree", label: "나무", hint: "줄기·수관·가지 2개·잔가지 2개" },
+  { key: "cat", label: "고양이", hint: "머리·몸통·귀 2개·다리 4개·발 2개·꼬리" },
+  { key: "dragon", label: "용", hint: "머리·목·뿔 2개·날개 2개·다리 2개·꼬리" },
+  { key: "soldier", label: "병사", hint: "모자·머리·망토·검·방패·팔 4개·다리 2개" },
+  { key: "princess", label: "공주", hint: "왕관·머리·드레스·팔 2개·쪽머리" },
 ];
 
-/** A4 2쪽: 기본 인형 4종 도안 + 4칸 스토리보드. 브라우저 인쇄 대화상자에서 PDF로 저장할 수 있다. */
-export function openPrintSheet(mode: "patterns" | "storyboard"): void {
+function buildRubricSheet(root: HTMLElement): void {
+  root.appendChild(
+    h(
+      "section",
+      { class: "print-page print-page-rubric" },
+      h(
+        "header",
+        { class: "print-head" },
+        h("p", { class: "print-kicker" }, "그림자 인형극 스튜디오 · 수업 평가 자료"),
+        h("h1", {}, RUBRIC.title),
+        h(
+          "p",
+          { class: "print-instruction" },
+          "공연을 완성한 뒤 모둠별로 네 단계 중 가장 잘 설명하는 칸에 표시합니다. 잘된 점 한 가지와 다음에 키울 점 한 가지를 함께 적어 주세요.",
+        ),
+      ),
+      h(
+        "table",
+        { class: "print-rubric-table" },
+        h(
+          "thead",
+          {},
+          h("tr", {}, h("th", { scope: "col" }, "기준"), ...RUBRIC.scale.map((label) => h("th", { scope: "col" }, label))),
+        ),
+        h(
+          "tbody",
+          {},
+          ...RUBRIC.criteria.map((criterion) =>
+            h(
+              "tr",
+              {},
+              h("th", { scope: "row" }, criterion.name),
+              ...criterion.levels.map((desc) => h("td", {}, desc)),
+            ),
+          ),
+        ),
+      ),
+      h(
+        "div",
+        { class: "print-feedback-row" },
+        h("div", {}, h("strong", {}, "잘된 점"), h("span", { class: "print-write-line" })),
+        h("div", {}, h("strong", {}, "다음에 키울 점"), h("span", { class: "print-write-line" })),
+      ),
+      h(
+        "footer",
+        { class: "print-foot" },
+        h("span", {}, "그림자 인형극 스튜디오 · 수업 평가 자료"),
+        h("span", {}, "루브릭 1쪽 · 관찰표는 다음 쪽"),
+      ),
+    ),
+  );
+  root.appendChild(
+    h(
+      "section",
+      { class: "print-page print-page-observe" },
+      h(
+        "header",
+        { class: "print-head" },
+        h("p", { class: "print-kicker" }, "그림자 인형극 스튜디오 · 모둠 관찰표"),
+        h("h1", {}, "모둠 활동 관찰표"),
+        h(
+          "p",
+          { class: "print-instruction" },
+          "활동 중에 관찰한 정도에 따라 ‘잘함 / 보통 / 더 연습’ 중 하나에 동그라미하거나 메모해 주세요. 한 줄 피드백은 구체적인 행동으로 적습니다.",
+        ),
+      ),
+      h(
+        "div",
+        { class: "print-observe-meta" },
+        h("span", {}, "모둠: ______________________"),
+        h("span", {}, "관찰 날짜: ________년 ____월 ____일"),
+        h("span", {}, "관찰자: ____________________"),
+      ),
+      h(
+        "table",
+        { class: "print-observe-table" },
+        h(
+          "thead",
+          {},
+          h(
+            "tr",
+            {},
+            h("th", { scope: "col" }, "관찰 항목"),
+            h("th", { scope: "col" }, "잘함"),
+            h("th", { scope: "col" }, "보통"),
+            h("th", { scope: "col" }, "더 연습"),
+            h("th", { scope: "col" }, "메모"),
+          ),
+        ),
+        h(
+          "tbody",
+          {},
+          ...OBSERVATION_CHECKLIST.map((item) =>
+            h(
+              "tr",
+              {},
+              h("td", {}, item),
+              h("td", { class: "print-circle" }, "○"),
+              h("td", { class: "print-circle" }, "○"),
+              h("td", { class: "print-circle" }, "○"),
+              h("td", {}),
+            ),
+          ),
+        ),
+      ),
+      h(
+        "footer",
+        { class: "print-foot" },
+        h("span", {}, "그림자 인형극 스튜디오 · 모둠 활동 관찰표"),
+        h("span", {}, "관찰 결과는 학생의 성장을 돕는 피드백으로 활용합니다."),
+      ),
+    ),
+  );
+}
+
+function buildEnglishSheet(root: HTMLElement): void {
+  root.appendChild(
+    h(
+      "section",
+      { class: "print-page print-page-english" },
+      h(
+        "header",
+        { class: "print-head" },
+        h("p", { class: "print-kicker" }, "SHADOW PUPPET STUDIO · ENGLISH CLASSROOM KIT"),
+        h("h1", {}, ENGLISH_KIT.title),
+        h("p", { class: "print-instruction" }, ENGLISH_KIT.subtitle),
+      ),
+      h(
+        "div",
+        { class: "print-english-steps" },
+        ...ENGLISH_KIT.steps.map((step) =>
+          h(
+            "article",
+            { class: "print-english-step" },
+            h("span", { class: "print-english-time" }, step.time),
+            h("h2", {}, step.name),
+            h("p", {}, step.text),
+          ),
+        ),
+      ),
+      h(
+        "div",
+        { class: "print-english-columns" },
+        h(
+          "section",
+          {},
+          h("h3", {}, "Materials"),
+          h("ul", {}, ...ENGLISH_KIT.materials.map((item) => h("li", {}, item))),
+        ),
+        h(
+          "section",
+          {},
+          h("h3", {}, "Privacy & safety"),
+          h("ul", {}, ...ENGLISH_KIT.safety.map((item) => h("li", {}, item))),
+        ),
+      ),
+      h(
+        "footer",
+        { class: "print-foot" },
+        h("span", {}, "Shadow Puppet Studio · Quick Start"),
+        h("span", {}, "Print or save as PDF from the browser print dialog."),
+      ),
+    ),
+  );
+  root.appendChild(
+    h(
+      "section",
+      { class: "print-page print-page-english-story" },
+      h(
+        "header",
+        { class: "print-head" },
+        h("p", { class: "print-kicker" }, "SHADOW PUPPET STUDIO · STORYBOARD"),
+        h("h1", {}, "Storyboard · 4 Panels"),
+        h(
+          "p",
+          { class: "print-instruction" },
+          "Plan four scenes. For each panel, write the puppets, one short subtitle (60 characters max) and a sound effect. Keep the whole show around 15 seconds.",
+        ),
+      ),
+      h(
+        "div",
+        { class: "print-story-grid" },
+        ...ENGLISH_KIT.panels.map((panel) =>
+          h(
+            "article",
+            { class: "print-story-panel" },
+            h("h2", {}, panel.title),
+            h("div", { class: "print-story-lines" }),
+            h("div", { class: "print-story-fields" }, ...panel.fields.map((field) => h("span", {}, field))),
+          ),
+        ),
+      ),
+      h(
+        "div",
+        { class: "print-story-meta" },
+        h("p", {}, "Show title: ________________________________________     Group: ________________"),
+        h("p", {}, "Length: ________ seconds     Puppets: ______________________     Sounds: ______________________"),
+      ),
+      h(
+        "footer",
+        { class: "print-foot" },
+        h("span", {}, "Shadow Puppet Studio · Storyboard"),
+        h("span", {}, "Simple silhouettes are enough."),
+      ),
+    ),
+  );
+}
+
+/** A4 인쇄 자료. 브라우저 인쇄 대화상자에서 PDF로 저장할 수 있다. */
+export function openPrintSheet(mode: "patterns" | "storyboard" | "rubric" | "english"): void {
   const root = ensurePrintRoot();
   clear(root);
+
+  if (mode === "rubric") {
+    buildRubricSheet(root);
+    window.setTimeout(() => window.print(), 80);
+    return;
+  }
+  if (mode === "english") {
+    buildEnglishSheet(root);
+    window.setTimeout(() => window.print(), 80);
+    return;
+  }
 
   const header = h(
     "header",
@@ -162,4 +385,12 @@ export function printPuppetPatterns(): void {
 
 export function printStoryboard(): void {
   openPrintSheet("storyboard");
+}
+
+export function printRubricAndChecklist(): void {
+  openPrintSheet("rubric");
+}
+
+export function printEnglishKit(): void {
+  openPrintSheet("english");
 }

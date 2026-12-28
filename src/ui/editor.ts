@@ -10,7 +10,7 @@ import { PRESET_LABELS, createPreset, type PresetKey } from "../data/presets";
 import { uid } from "../domain/ids";
 import { clamp, deepClone, formatClock, roundTime, roundTo } from "../domain/math";
 import { clonePuppet, defaultStageRoot, descendantIds, getPart, partTreeOrder, trackFor } from "../domain/puppet";
-import { keyframeAt, poseAt } from "../domain/pose";
+import { keyframeAt, neighborKeyframes, poseAt } from "../domain/pose";
 import { countContentBeyondDuration, normalizeTitle } from "../domain/project";
 import { activeSubtitles } from "../domain/subtitles";
 import { clampTime, stepTime } from "../domain/timeline";
@@ -19,11 +19,13 @@ import {
   MAX_SAVED_PUPPETS,
   PROP_LABELS,
   type Easing,
+  type OnionSkin,
   type PoseValue,
   type Project,
   type PropKind,
   type Puppet,
   type Settings,
+  type SnapGuides,
 } from "../domain/types";
 import { downloadBlob } from "../export/download";
 import { exportPosterPng } from "../export/poster";
@@ -53,12 +55,21 @@ import {
 import { EffectPanel } from "./effect-panel";
 import { icon, stampMark } from "./icons";
 import { openGuideDialog } from "./guide-dialog";
+import { startTutorialCoach } from "./onboarding";
+import { openPresentationDialog } from "./presentation";
 import { openPuppetBuilder } from "./puppet-builder";
 import { PuppetPanel, type PuppetPanelActions } from "./puppet-panel";
-import { printPuppetPatterns, printStoryboard } from "./print-sheet";
+import {
+  printEnglishKit,
+  printPuppetPatterns,
+  printRubricAndChecklist,
+  printStoryboard,
+} from "./print-sheet";
 import { PropPanel } from "./prop-panel";
 import { openRecordDialog } from "./record-dialog";
 import { openSettingsDialog } from "./settings";
+import { openShareDialog } from "./share-dialog";
+import { openShortcutsDialog } from "./shortcuts-dialog";
 import { StageView } from "./stage-view";
 import { SubtitlePanel } from "./subtitle-panel";
 import { TimelineView } from "./timeline";
@@ -122,6 +133,15 @@ export async function mountEditor(
   let playStartPerf = 0;
   let playStartTime = 0;
   let lastPlayUiKey = "";
+  let activeGuides: SnapGuides | null = null;
+  let currentTab: TabName = "puppet";
+  let tutorialCleanup: (() => void) | null = null;
+  let stageFocusMode = false;
+  let speed05Btn!: HTMLButtonElement;
+  let speed1Btn!: HTMLButtonElement;
+  let onionBtn!: HTMLButtonElement;
+  let stageFocusBtn!: HTMLButtonElement;
+  let editorShellEl!: HTMLElement;
 
   // 하위 컴포넌트
   let stageView!: StageView;
@@ -280,6 +300,18 @@ export async function mountEditor(
     redoBtn.classList.toggle("is-disabled", !canRedo);
   }
 
+  /** 온전 스킨: 선택한 인형의 이전·다음 키프레임 포즈를 반투명 실루엣으로 만든다. */
+  function buildOnionSkins(): OnionSkin[] {
+    if (store.playing || !settings.showOnionSkin || !store.selectedPuppetId) return [];
+    const puppet = store.project.puppets.find((p) => p.id === store.selectedPuppetId);
+    if (!puppet) return [];
+    const { prev, next } = neighborKeyframes(trackFor(store.project, puppet.id), store.currentTime);
+    const skins: OnionSkin[] = [];
+    if (prev) skins.push({ puppetId: puppet.id, pose: prev.pose, alpha: 0.24 });
+    if (next) skins.push({ puppetId: puppet.id, pose: next.pose, alpha: 0.16 });
+    return skins;
+  }
+
   function paintStage(): void {
     if (!stageCtx) return;
     const playing = store.playing;
@@ -288,6 +320,10 @@ export async function mountEditor(
       livePoses: playing ? undefined : store.livePoses,
       selectedPuppetId: playing ? null : store.selectedPuppetId,
       selectedPartId: playing ? null : store.selectedPartId,
+      selectedPuppetIds: playing ? undefined : store.selectedGroupIds,
+      selectedPropId: playing ? null : store.selectedPropId,
+      onionSkins: playing ? undefined : buildOnionSkins(),
+      guides: playing ? null : activeGuides,
       subtitleStyle: settings.subtitleStyle,
       subtitleBgOpacity: settings.subtitleBgOpacity,
     });
@@ -302,10 +338,12 @@ export async function mountEditor(
         opacity: 1,
       });
       const part = store.selectedPartId ? getPart(puppet, store.selectedPartId) : null;
+      const groupCount = store.selectedGroupIds.length;
+      const groupSuffix = groupCount > 1 ? ` · 함께 선택 ${groupCount}개` : "";
       if (part) {
-        stageSelectionEl.textContent = `선택: ${puppet.name} · ${part.name} ${Math.round(pose.angles[part.id] ?? part.angleDeg)}°`;
+        stageSelectionEl.textContent = `선택: ${puppet.name} · ${part.name} ${Math.round(pose.angles[part.id] ?? part.angleDeg)}°${groupSuffix}`;
       } else {
-        stageSelectionEl.textContent = `선택: ${puppet.name} · 파츠를 고르면 관절이 강조돼요`;
+        stageSelectionEl.textContent = `선택: ${puppet.name}${groupCount > 1 ? ` 외 ${groupCount - 1}개 함께 선택` : " · 파츠를 고르면 관절이 강조돼요"}`;
       }
       return;
     }
@@ -337,7 +375,11 @@ export async function mountEditor(
       const angles = partTreeOrder(sel.parts)
         .map(({ part }) => `${part.name} ${Math.round(pose.angles[part.id] ?? part.angleDeg)}도`)
         .join(", ");
-      poseText = `선택한 인형 ${sel.name}, 위치 ${Math.round(pose.root.x)}, ${Math.round(pose.root.y)}, 크기 ${Math.round(pose.root.scale * 100)}%, 투명도 ${Math.round(pose.opacity * 100)}%${pose.root.flipX ? ", 좌우 반전" : ""}. 포즈 요약: ${angles}`;
+      const groupNames = store.groupPuppetIds
+        .map((id) => project.puppets.find((p) => p.id === id)?.name)
+        .filter(Boolean);
+      const groupText = groupNames.length > 0 ? ` 함께 선택한 인형: ${groupNames.join(", ")}.` : "";
+      poseText = `선택한 인형 ${sel.name}, 위치 ${Math.round(pose.root.x)}, ${Math.round(pose.root.y)}, 크기 ${Math.round(pose.root.scale * 100)}%, 투명도 ${Math.round(pose.opacity * 100)}%${pose.root.flipX ? ", 좌우 반전" : ""}.${groupText} 포즈 요약: ${angles}`;
     }
     const active = activeSubtitles(project.subtitles, t);
     const subtitleText = active.length > 0
@@ -363,7 +405,7 @@ export async function mountEditor(
   function tickPlayback(now: number, session: number): void {
     if (!store.playing || session !== playSession) return;
     const duration = store.project.durationSec;
-    const elapsed = (now - playStartPerf) / 1000;
+    const elapsed = ((now - playStartPerf) / 1000) * settings.playbackRate;
     const t = playStartTime + elapsed;
     if (t >= duration) {
       store.setTime(duration, { source: "play" });
@@ -395,13 +437,18 @@ export async function mountEditor(
       enabled: store.project.soundEnabled,
       volume: settings.volume,
       fromTimeSec: start,
+      speed: settings.playbackRate,
     });
     updatePlayButton();
     updateDraftHint();
     updateStageSelectionLabel();
     updateStageAria();
     paintStage();
-    announce("공연을 재생합니다.");
+    announce(
+      settings.playbackRate === 0.5
+        ? "공연을 0.5배속으로 재생합니다. 녹화는 항상 1배속이에요."
+        : "공연을 재생합니다.",
+    );
     rafId = requestAnimationFrame((now) => tickPlayback(now, session));
   }
 
@@ -610,7 +657,49 @@ export async function mountEditor(
     settings = saveSettings({ ...settings, ...patch });
     subtitlePanel?.refresh();
     effectPanel?.refresh();
+    if (typeof speed05Btn !== "undefined") syncPlaybackOptionButtons();
     scheduleStageRender();
+  }
+
+  function syncPlaybackOptionButtons(): void {
+    if (speed05Btn) {
+      const active = settings.playbackRate === 0.5;
+      speed05Btn.setAttribute("aria-pressed", active ? "true" : "false");
+      speed05Btn.classList.toggle("is-pressed", active);
+    }
+    if (speed1Btn) {
+      const active = settings.playbackRate === 1;
+      speed1Btn.setAttribute("aria-pressed", active ? "true" : "false");
+      speed1Btn.classList.toggle("is-pressed", active);
+    }
+    if (onionBtn) {
+      onionBtn.setAttribute("aria-pressed", settings.showOnionSkin ? "true" : "false");
+      onionBtn.classList.toggle("is-pressed", settings.showOnionSkin);
+    }
+  }
+
+  function setPlaybackRate(rate: 0.5 | 1): void {
+    if (settings.playbackRate === rate) return;
+    const wasPlaying = store.playing;
+    const at = store.currentTime;
+    if (wasPlaying) pausePlayback(false);
+    updateSettings({ playbackRate: rate });
+    if (wasPlaying) startPlayback(at);
+    announce(
+      rate === 0.5
+        ? "재생 속도를 0.5배속으로 바꿨어요. 천천히 확인할 수 있고, 녹화는 항상 1배속이에요."
+        : "재생 속도를 1배속으로 바꿨어요.",
+    );
+  }
+
+  function toggleOnionSkin(): void {
+    const next = !settings.showOnionSkin;
+    updateSettings({ showOnionSkin: next });
+    announce(
+      next
+        ? "온전 스킨을 켰어요. 선택한 인형의 이전·다음 키프레임 포즈가 반투명 실루엣으로 보여요."
+        : "온전 스킨을 껐어요.",
+    );
   }
 
   function updateTabCounts(): void {
@@ -835,6 +924,73 @@ export async function mountEditor(
     });
   }
 
+  function handleCopyPose(): void {
+    const puppet = store.project.puppets.find((p) => p.id === store.selectedPuppetId);
+    if (!puppet) {
+      showEditorError("먼저 무대에서 포즈를 복사할 인형을 선택해 주세요.");
+      return;
+    }
+    if (store.copySelectedPose()) {
+      announce(`${puppet.name}의 현재 포즈를 복사했어요. V로 다른 인형이나 시각에 붙여넣을 수 있어요.`);
+    }
+  }
+
+  function handlePastePose(): void {
+    const puppet = store.project.puppets.find((p) => p.id === store.selectedPuppetId);
+    if (!puppet) {
+      showEditorError("먼저 무대에서 포즈를 붙여넣을 인형을 선택해 주세요.");
+      return;
+    }
+    if (!store.poseClipboard) {
+      announce("복사한 포즈가 없어요. 먼저 C를 눌러 포즈를 복사해 주세요.");
+      return;
+    }
+    if (store.pastePoseToSelected()) {
+      const unsaved = store.hasUnsavedPose(puppet.id);
+      announce(`복사한 포즈를 ‘${puppet.name}’에게 붙여넣었어요.${unsaved ? " K를 눌러 키프레임으로 저장하세요." : ""}`);
+    }
+  }
+
+  function handleOpenPresentation(): void {
+    if (store.playing) pausePlayback(false);
+    if (stageFocusMode) setStageFocus(false, false);
+    openPresentationDialog({ project: store.project, settings });
+  }
+
+  function handleOpenShare(): void {
+    if (store.playing) pausePlayback(false);
+    openShareDialog(store.project);
+  }
+
+  function openGuideFromEditor(): void {
+    if (store.playing) pausePlayback(false);
+    openGuideDialog({
+      onPrintPatterns: () => printPuppetPatterns(),
+      onPrintStoryboard: () => printStoryboard(),
+      onPrintRubric: () => printRubricAndChecklist(),
+      onPrintEnglish: () => printEnglishKit(),
+    });
+  }
+
+  function setStageFocus(on: boolean, announceIt = true): void {
+    stageFocusMode = on;
+    editorShellEl.classList.toggle("is-stage-focus", on);
+    if (typeof stageFocusBtn !== "undefined" && stageFocusBtn) {
+      stageFocusBtn.setAttribute("aria-pressed", on ? "true" : "false");
+      stageFocusBtn.classList.toggle("is-pressed", on);
+      stageFocusBtn.textContent = on ? "기본 화면" : "무대 크게";
+      stageFocusBtn.setAttribute("aria-label", on ? "기본 편집 화면으로 돌아가기" : "무대 크게 보기");
+    }
+    scheduleStageRender();
+    if (announceIt) {
+      announce(
+        on
+          ? "무대를 크게 보여요. 인스펙터와 타임라인을 숨겼어요. ‘기본 화면’을 누르면 돌아와요."
+          : "기본 편집 화면으로 돌아왔어요.",
+      );
+    }
+  }
+
   async function handleBack(): Promise<void> {
     if (!commitTitle()) return;
     if (store.playing) pausePlayback(false);
@@ -871,6 +1027,25 @@ export async function mountEditor(
     }
     if (typing) return;
     if (mod || event.altKey) return;
+
+    if (key === "?") {
+      event.preventDefault();
+      if (event.repeat) return;
+      openShortcutsDialog();
+      return;
+    }
+    if (key === "c" || key === "C") {
+      event.preventDefault();
+      if (event.repeat) return;
+      handleCopyPose();
+      return;
+    }
+    if (key === "v" || key === "V") {
+      event.preventDefault();
+      if (event.repeat) return;
+      handlePastePose();
+      return;
+    }
 
     const isSpace = key === " " || event.code === "Space";
     if (isSpace) {
@@ -1055,6 +1230,31 @@ export async function mountEditor(
         { class: "record-unsupported", id: "record-unsupported", role: "note" },
         "영상 저장을 지원하지 않는 브라우저예요",
       );
+  const shareBtn = h(
+    "button",
+    {
+      type: "button",
+      id: "btn-share",
+      class: "icon-btn top-icon",
+      "aria-label": "공연 공유",
+      title: "공연 공유 링크와 QR 코드",
+      onclick: handleOpenShare,
+    },
+    icon("share", 19),
+  );
+  const presentBtn = h(
+    "button",
+    {
+      type: "button",
+      id: "btn-present",
+      class: "btn btn-top",
+      "aria-label": "상영 모드",
+      title: "편집 도구 없이 전체 화면으로 공연 상영",
+      onclick: handleOpenPresentation,
+    },
+    icon("eye", 17),
+    h("span", { class: "top-action-label" }, "상영"),
+  );
   const guideBtn = h(
     "button",
     {
@@ -1063,13 +1263,7 @@ export async function mountEditor(
       class: "icon-btn top-icon",
       "aria-label": "수업 가이드",
       title: "교사용 수업 가이드와 인쇄 도안",
-      onclick: () => {
-        if (store.playing) pausePlayback(false);
-        openGuideDialog({
-          onPrintPatterns: () => printPuppetPatterns(),
-          onPrintStoryboard: () => printStoryboard(),
-        });
-      },
+      onclick: openGuideFromEditor,
     },
     icon("book", 19),
   );
@@ -1114,6 +1308,8 @@ export async function mountEditor(
       posterBtn,
       recordBtn,
       recordUnsupported,
+      presentBtn,
+      shareBtn,
       guideBtn,
       settingsBtn,
     ),
@@ -1208,6 +1404,46 @@ export async function mountEditor(
     h("span", { class: "save-kf-label" }, "현재 포즈 저장"),
     h("kbd", { class: "kbd", "aria-hidden": "true" }, "K"),
   );
+  speed05Btn = h(
+    "button",
+    {
+      type: "button",
+      id: "btn-speed-05",
+      class: `btn btn-speed toggle-btn${settings.playbackRate === 0.5 ? " is-pressed" : ""}`,
+      "aria-pressed": settings.playbackRate === 0.5 ? "true" : "false",
+      "aria-label": "0.5× 속도로 재생",
+      title: "0.5배속으로 천천히 확인 (녹화는 항상 1배속)",
+      onclick: () => setPlaybackRate(0.5),
+    },
+    "0.5×",
+  );
+  speed1Btn = h(
+    "button",
+    {
+      type: "button",
+      id: "btn-speed-1",
+      class: `btn btn-speed toggle-btn${settings.playbackRate === 1 ? " is-pressed" : ""}`,
+      "aria-pressed": settings.playbackRate === 1 ? "true" : "false",
+      "aria-label": "1× 속도로 재생",
+      title: "1배속으로 재생",
+      onclick: () => setPlaybackRate(1),
+    },
+    "1×",
+  );
+  onionBtn = h(
+    "button",
+    {
+      type: "button",
+      id: "btn-onion",
+      class: `btn btn-deck-step toggle-btn onion-btn${settings.showOnionSkin ? " is-pressed" : ""}`,
+      "aria-pressed": settings.showOnionSkin ? "true" : "false",
+      "aria-label": "온전 스킨",
+      title: "선택한 인형의 이전·다음 키프레임 포즈를 반투명 실루엣으로 보기",
+      onclick: () => toggleOnionSkin(),
+    },
+    icon("layers", 15),
+    "온전 스킨",
+  );
 
   const stageHelpId = "stage-help";
   const draftHintEl = h(
@@ -1240,6 +1476,31 @@ export async function mountEditor(
     ),
   );
   const timelineRoot = h("div", { id: "timeline-root", class: "timeline-wrap" });
+  const shortcutsBtn = h(
+    "button",
+    {
+      type: "button",
+      id: "btn-shortcuts",
+      class: "stage-meta-btn",
+      "aria-label": "키보드 단축키 보기",
+      title: "키보드 단축키 (?)",
+      onclick: () => openShortcutsDialog(),
+    },
+    "단축키",
+  );
+  stageFocusBtn = h(
+    "button",
+    {
+      type: "button",
+      id: "btn-stage-focus",
+      class: "stage-meta-btn",
+      "aria-pressed": "false",
+      "aria-label": "무대 크게 보기",
+      title: "인스펙터와 타임라인을 숨기고 무대를 크게 보기",
+      onclick: () => setStageFocus(!stageFocusMode),
+    },
+    "무대 크게",
+  ) as HTMLButtonElement;
 
   const stageDeck = h(
     "section",
@@ -1259,13 +1520,14 @@ export async function mountEditor(
         "div",
         { class: "stage-meta-row" },
         h("span", { class: "stage-meta-tag" }, "무대 · 16:9 · 960×540"),
+        h("div", { class: "stage-meta-actions" }, shortcutsBtn, stageFocusBtn),
         stageSelectionEl,
       ),
     ),
     h(
       "p",
       { class: "stage-help", id: stageHelpId },
-      "무대에서 인형을 끌어 옮기고 흰 관절 핀을 끌어 회전하세요. 캔버스를 선택한 뒤 ←/→(1°, Shift 5°), Shift+드래그(15° 스냅), Delete(선택 파츠 삭제) · K 현재 포즈 저장 · Space 재생/일시정지.",
+      "무대에서 인형·소품을 끌어 옮기고 흰 관절 핀·소품 모서리 핸들을 끌어 조절하세요. Shift+클릭으로 여러 인형을 함께 선택하고, 드래그 중 중앙선·바닥선에 가까우면 자동으로 맞춰져요(Alt로 끄기). 캔버스 포커스 후 ←/→(1°, Shift 5°) · Delete(선택 파츠 삭제) · K 현재 포즈 저장 · C/V 포즈 복사·붙여넣기 · ? 단축키 · Space 재생/일시정지.",
     ),
     h(
       "div",
@@ -1282,6 +1544,14 @@ export async function mountEditor(
       h(
         "div",
         { class: "transport-key" },
+        h(
+          "div",
+          { class: "speed-group", role: "group", "aria-label": "재생 속도" },
+          h("span", { class: "easing-label" }, "속도"),
+          speed05Btn,
+          speed1Btn,
+        ),
+        onionBtn,
         h("label", { class: "easing-label", for: "easing-select" }, "보간"),
         easingSelect,
         saveKfBtn,
@@ -1339,6 +1609,7 @@ export async function mountEditor(
   }
 
   function activateTab(name: TabName, focusTab = false): void {
+    currentTab = name;
     for (const tab of TABS) {
       const btn = tabButtons.get(tab.name)!;
       const panel = tabPanels.get(tab.name)!;
@@ -1381,10 +1652,19 @@ export async function mountEditor(
     liveRegion,
   );
   root.appendChild(editorShell);
+  editorShellEl = editorShell;
 
   /* ───────────────────────── 하위 컴포넌트 초기화 ───────────────────────── */
 
-  stageView = new StageView({ canvas: stageCanvas, store, announce });
+  stageView = new StageView({
+    canvas: stageCanvas,
+    store,
+    announce,
+    onGuidesChange: (guides) => {
+      activeGuides = guides;
+      scheduleStageRender();
+    },
+  });
 
   const puppetActions: PuppetPanelActions = {
     getSavedPuppets: () => savedPuppets,
@@ -1440,6 +1720,9 @@ export async function mountEditor(
       updateKfButtonLabel();
       scheduleStageRender();
     } else if (event.type === "selection") {
+      // 무대에서 소품을 고르면 소품 탭을, 소품 탭에서 인형을 고르면 인형 탭을 보여 준다.
+      if (event.propId && currentTab !== "prop") activateTab("prop");
+      else if (event.puppetId && currentTab === "prop") activateTab("puppet");
       updateKfButtonLabel();
       updateDraftHint();
       scheduleStageRender();
@@ -1464,6 +1747,7 @@ export async function mountEditor(
   updateHistoryButtons();
   updateTabCounts();
   updatePlayButton();
+  syncPlaybackOptionButtons();
   updateTimeReadout();
   updateKfButtonLabel();
   updateDraftHint();
@@ -1471,6 +1755,33 @@ export async function mountEditor(
   paintStage();
   updateStageAria();
   updateStageSelectionLabel();
+
+  // 홈에서 ‘3분 튜토리얼 시작’으로 들어온 경우에만 편집기 위에 단계별 코치를 띄운다.
+  try {
+    if (sessionStorage.getItem("shadow-puppet-tour") === "1") {
+      sessionStorage.removeItem("shadow-puppet-tour");
+      tutorialCleanup = startTutorialCoach({
+        store,
+        recordingSupported: recordSupport.supported,
+        onSaveKeyframe: () => void requestSaveKeyframe(),
+        onPlay: () => {
+          if (store.playing) pausePlayback(false);
+          store.setTime(0, { source: "seek" });
+          startPlayback(0);
+        },
+        onOpenRecord: () => {
+          if (recordSupport.supported) void handleRecordClick();
+          else announce("이 브라우저에서는 영상 녹화를 지원하지 않아요. 포스터 PNG로 장면을 남겨 보세요.");
+        },
+        onFinish: () => {
+          tutorialCleanup = null;
+          updateSettings({ onboardingSeen: true });
+        },
+      });
+    }
+  } catch {
+    // sessionStorage를 사용할 수 없으면 튜토리얼 코치 없이 편집기만 연다.
+  }
 
   /* ───────────────────────── 정리 ───────────────────────── */
 
@@ -1487,6 +1798,9 @@ export async function mountEditor(
     }
     effectPlayer.stop();
     store.setPlaying(false);
+    tutorialCleanup?.();
+    tutorialCleanup = null;
+    activeGuides = null;
     window.removeEventListener("keydown", onGlobalKeyDown);
     document.removeEventListener("visibilitychange", onVisibilityChange);
     window.removeEventListener("pagehide", onPageHide);

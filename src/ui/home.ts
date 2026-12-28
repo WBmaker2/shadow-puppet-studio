@@ -1,4 +1,4 @@
-import { TemplateDef, TEMPLATE_DEFS, createTemplateProject } from "../data/templates";
+import { FEATURED_TEMPLATES, TEMPLATE_DEFS, type TemplateDef, createTemplateProject } from "../data/templates";
 import { formatClock } from "../domain/math";
 import { uid } from "../domain/ids";
 import {
@@ -10,18 +10,48 @@ import {
 import {
   MAX_JSON_BYTES,
   MAX_PROJECTS,
+  MAX_SAVED_PUPPETS,
   type Project,
   type Settings,
 } from "../domain/types";
+import {
+  MAX_BACKUP_BYTES,
+  backupFilename,
+  createBackupPayload,
+  parseBackupJson,
+  planBackupRestore,
+  serializeBackup,
+  type BackupPayload,
+} from "../export/backup";
+import { downloadBlob } from "../export/download";
 import { parseProjectJson } from "../export/project-json";
 import { renderFrame } from "../render/render-frame";
-import { deleteProject, listProjects, putProject } from "../storage/idb";
-import { loadSettings, saveSettings } from "../storage/local";
+import {
+  deleteProject,
+  getStorageEstimate,
+  listProjects,
+  putProject,
+  replaceAllProjects,
+  type StorageEstimate,
+} from "../storage/idb";
+import {
+  loadSavedPuppets,
+  loadSettings,
+  replaceSavedPuppets,
+  saveSettings,
+} from "../storage/local";
 import { announceGlobal, clear, errorMessage, formatUpdatedKo, h, prefersReducedMotion, showBanner } from "./dom";
-import { openConfirmDialog, openPromptDialog } from "./dialogs";
+import { openConfirmDialog, openDialog, openPromptDialog, type DialogHandle } from "./dialogs";
 import { openGuideDialog } from "./guide-dialog";
 import { openSettingsDialog } from "./settings";
-import { printPuppetPatterns, printStoryboard } from "./print-sheet";
+import {
+  printEnglishKit,
+  printPuppetPatterns,
+  printRubricAndChecklist,
+  printStoryboard,
+} from "./print-sheet";
+import { openTemplateGallery } from "./template-gallery";
+import { openStoryboardDialog } from "./storyboard-dialog";
 import { icon, stampMark } from "./icons";
 
 export type HomeContext = {
@@ -41,16 +71,28 @@ export async function mountHome(root: HTMLElement, ctx: HomeContext): Promise<()
   let heroProject: Project | null = null;
   let pendingFlash: { kind: "success" | "error"; message: string } | null = null;
   let busy = false;
+  let savedPuppets: ReturnType<typeof loadSavedPuppets> = [];
+  let storageInfo: StorageEstimate = { usageBytes: null, quotaBytes: null };
 
-  const templateCards: TemplateCardPreview[] = TEMPLATE_DEFS.map((def) => ({
+  // 대표 템플릿 3종만 홈에 크게 보여 주고, 나머지는 ‘템플릿 갤러리’에서 보여 준다.
+  const templateCards: TemplateCardPreview[] = FEATURED_TEMPLATES.map((def) => ({
     def,
     preview: def.create(),
   }));
+
+  function formatBytes(bytes: number | null): string {
+    if (bytes === null || !Number.isFinite(bytes)) return "";
+    if (bytes < 1024) return `${bytes}B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)}KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)}MB`;
+  }
 
   function openGuide(): void {
     openGuideDialog({
       onPrintPatterns: () => printPuppetPatterns(),
       onPrintStoryboard: () => printStoryboard(),
+      onPrintRubric: () => printRubricAndChecklist(),
+      onPrintEnglish: () => printEnglishKit(),
     });
   }
 
@@ -67,6 +109,8 @@ export async function mountHome(root: HTMLElement, ctx: HomeContext): Promise<()
   async function reloadProjects(): Promise<void> {
     try {
       projects = await listProjects();
+      savedPuppets = loadSavedPuppets();
+      storageInfo = await getStorageEstimate();
     } catch (error) {
       projects = [];
       pendingFlash = { kind: "error", message: errorMessage(error) };
@@ -168,21 +212,23 @@ export async function mountHome(root: HTMLElement, ctx: HomeContext): Promise<()
 
   /* ───────────────────────── actions ───────────────────────── */
 
-  async function startProject(project: Project, opts: { replaceSoundDefault?: boolean } = {}): Promise<void> {
-    if (busy) return;
+  async function startProject(project: Project, opts: { replaceSoundDefault?: boolean } = {}): Promise<boolean> {
+    if (busy) return false;
     if (projects.length >= MAX_PROJECTS) {
       const message = "공연은 최대 10개까지 저장할 수 있어요. 사용하지 않는 공연을 삭제한 뒤 다시 만들어 주세요.";
       showError(new Error(message));
-      return;
+      return false;
     }
     busy = true;
     try {
       if (opts.replaceSoundDefault) project.soundEnabled = settings.defaultSoundEnabled;
       await putProject(project);
       ctx.navigate(`#/edit/${project.id}`);
+      return true;
     } catch (error) {
       busy = false;
       showError(error);
+      return false;
     }
   }
 
@@ -191,10 +237,173 @@ export async function mountHome(root: HTMLElement, ctx: HomeContext): Promise<()
     await startProject(project, { replaceSoundDefault: true });
   }
 
-  async function handleTemplateStart(card: TemplateCardPreview): Promise<void> {
+  async function handleTemplateStart(card: TemplateCardPreview): Promise<boolean> {
     // 템플릿은 효과음이 미리 구성되어 있으므로 ‘새 공연 기본 무음’ 설정으로 덮어쓰지 않는다.
     const project = card.def.create();
-    await startProject(project);
+    return startProject(project);
+  }
+
+  async function handleStartTutorial(): Promise<void> {
+    if (busy) return;
+    if (projects.length >= MAX_PROJECTS) {
+      showError(
+        new Error("공연은 최대 10개까지 저장할 수 있어요. 사용하지 않는 공연을 삭제한 뒤 튜토리얼을 시작해 주세요."),
+      );
+      return;
+    }
+    busy = true;
+    try {
+      const project = createEmptyProject({ title: "3분 튜토리얼" });
+      project.soundEnabled = settings.defaultSoundEnabled;
+      await putProject(project);
+      settings = saveSettings({ onboardingSeen: true, lastProjectId: project.id });
+      try {
+        sessionStorage.setItem("shadow-puppet-tour", "1");
+      } catch {
+        // 저장소를 못 쓰면 튜토리얼 코치만 뜨지 않는다.
+      }
+      ctx.navigate(`#/edit/${project.id}`);
+    } catch (error) {
+      busy = false;
+      showError(error);
+    }
+  }
+
+  async function handleDismissOnboarding(): Promise<void> {
+    settings = saveSettings({ onboardingSeen: true });
+    await refreshAndFocus("#new-project");
+  }
+
+  function handleOpenGallery(): void {
+    openTemplateGallery({
+      settings,
+      onStart: (project) => startProject(project),
+    });
+  }
+
+  function handleOpenStoryboard(): void {
+    openStoryboardDialog({
+      onStart: async (project) => {
+        project.soundEnabled = settings.defaultSoundEnabled;
+        return startProject(project);
+      },
+    });
+  }
+
+  async function handleExportBackup(): Promise<void> {
+    try {
+      const allProjects = await listProjects();
+      const backup = createBackupPayload(allProjects, loadSavedPuppets(), loadSettings());
+      const text = serializeBackup(backup);
+      const bytes = new TextEncoder().encode(text).length;
+      if (bytes > MAX_BACKUP_BYTES) {
+        showError(new Error("백업 파일이 5MB를 넘어 만들 수 없어요. 사용하지 않는 공연을 정리한 뒤 다시 시도해 주세요."));
+        return;
+      }
+      downloadBlob(new Blob([text], { type: "application/json" }), backupFilename());
+      const message = `전체 백업을 내려받았어요. 공연 ${allProjects.length}개 · 내 인형 ${backup.puppets.length}개 · 설정 포함`;
+      const host = document.getElementById("home-banner");
+      if (host) showBanner(host, message, { kind: "success", timeoutMs: 5000 });
+      announceGlobal(message);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  function showBackupError(message: string): void {
+    const target = document.getElementById("backup-error");
+    if (target) {
+      target.textContent = message;
+      target.hidden = false;
+      target.focus();
+    } else {
+      showError(new Error(message));
+    }
+    announceGlobal(message);
+  }
+
+  async function applyBackupRestore(backup: BackupPayload, mode: "merge" | "replace"): Promise<void> {
+    const existingProjects = await listProjects();
+    const existingPuppets = loadSavedPuppets();
+    const plan = planBackupRestore(backup, existingProjects, existingPuppets, mode);
+    const existingIds = new Set(existingProjects.map((p) => p.id));
+    if (mode === "replace") {
+      await replaceAllProjects(plan.projects);
+      replaceSavedPuppets(plan.puppets);
+    } else {
+      for (const project of plan.projects) {
+        if (!existingIds.has(project.id)) await putProject(project);
+      }
+      replaceSavedPuppets(plan.puppets);
+    }
+    settings = saveSettings({ ...settings, ...backup.settings });
+    const message =
+      mode === "replace"
+        ? `백업으로 복원했어요. 공연 ${plan.projects.length}개 · 내 인형 ${plan.puppets.length}개`
+        : `백업을 합쳤어요. 공연 ${plan.addedProjects}개 추가${plan.skippedProjects ? ` (정원 초과로 ${plan.skippedProjects}개 건너뜀)` : ""} · 내 인형 ${plan.addedPuppets}개 추가${plan.skippedPuppets ? ` (${plan.skippedPuppets}개 건너뜀)` : ""}`;
+    announceGlobal(message);
+    await refreshAndFocus("#shows-title", { kind: "success", message });
+  }
+
+  async function handleBackupFile(file: File): Promise<void> {
+    const backupError = document.getElementById("backup-error");
+    if (backupError) backupError.hidden = true;
+    if (file.size > MAX_BACKUP_BYTES) {
+      showBackupError("백업 파일이 5MB를 넘어 복원할 수 없어요. 공연 수를 줄여 다시 백업해 주세요.");
+      return;
+    }
+    let text = "";
+    try {
+      text = await file.text();
+    } catch {
+      showBackupError("백업 파일을 읽지 못했어요. 파일이 손상되지 않았는지 확인한 뒤 다시 선택해 주세요.");
+      return;
+    }
+    const parsed = parseBackupJson(text);
+    if (!parsed.ok) {
+      showBackupError(parsed.error);
+      return;
+    }
+    const backup = parsed.backup;
+    let choiceHandle: DialogHandle | null = null;
+    let restoring = false;
+    const run = async (mode: "merge" | "replace") => {
+      if (restoring) return;
+      restoring = true;
+      try {
+        choiceHandle?.close();
+        await applyBackupRestore(backup, mode);
+      } catch (error) {
+        restoring = false;
+        showBackupError(errorMessage(error, "백업을 복원하지 못했어요. 저장 공간을 확인한 뒤 다시 시도해 주세요."));
+      }
+    };
+    const content = h(
+      "div",
+      { class: "confirm-content backup-confirm" },
+      h(
+        "p",
+        { class: "confirm-message" },
+        `공연 ${backup.projects.length}개, 내 인형 ${backup.puppets.length}개, 설정이 담긴 백업이에요.`,
+      ),
+      h("p", { class: "confirm-detail" }, "어떻게 복원할까요? 지금 이 기기에 저장된 공연과 내 인형은 복원 방식에 따라 달라져요."),
+      h(
+        "ul",
+        { class: "plain-list backup-options-list" },
+        h("li", {}, h("strong", {}, "기존 데이터에 합치기"), " — 지금 공연은 그대로 두고 백업의 공연·인형을 정원(공연 10개·인형 20개)까지 추가해요. id가 겹치면 새 id와 이름을 붙여요."),
+        h("li", {}, h("strong", {}, "기존 데이터를 백업으로 바꾸기"), " — 이 기기의 모든 공연과 내 인형 보관함을 백업 내용으로 완전히 바꿔요. 되돌릴 수 없어요."),
+      ),
+    );
+    choiceHandle = openDialog({
+      title: "백업을 복원할까요?",
+      size: "md",
+      content,
+      footer: [
+        h("button", { type: "button", class: "btn btn-ghost", "data-autofocus": "", onclick: () => choiceHandle?.close() }, "취소"),
+        h("button", { type: "button", id: "backup-merge-btn", class: "btn btn-ghost", onclick: () => void run("merge") }, "기존 데이터에 합치기"),
+        h("button", { type: "button", id: "backup-replace-btn", class: "btn btn-danger", onclick: () => void run("replace") }, "백업으로 바꾸기"),
+      ],
+    });
   }
 
   async function handleDelete(project: Project): Promise<void> {
@@ -480,6 +689,21 @@ export async function mountHome(root: HTMLElement, ctx: HomeContext): Promise<()
         importInput.value = "";
       });
     });
+    const backupInput = h("input", {
+      type: "file",
+      id: "import-backup-input",
+      class: "sr-only",
+      accept: ".json,application/json",
+      tabindex: "-1",
+      "aria-label": "전체 백업 JSON 파일 선택",
+    });
+    backupInput.addEventListener("change", () => {
+      const file = backupInput.files?.[0];
+      if (!file) return;
+      void handleBackupFile(file).finally(() => {
+        backupInput.value = "";
+      });
+    });
 
     const heroCanvas = h("canvas", {
       id: "hero-canvas",
@@ -516,9 +740,41 @@ export async function mountHome(root: HTMLElement, ctx: HomeContext): Promise<()
           h("h2", { id: "templates-title" }, "템플릿으로 바로 시작"),
         ),
         h(
-          "p",
-          { class: "section-desc" },
-          "인형·포즈·자막·효과음이 미리 준비되어 있어요. 누르면 내 공연으로 복사되어 바로 편집할 수 있습니다.",
+          "div",
+          { class: "section-head-tools" },
+          h(
+            "p",
+            { class: "section-desc" },
+            `인형·포즈·자막·효과음이 미리 준비된 대표 템플릿 3종이에요. ‘템플릿 갤러리’에서 모두 ${TEMPLATE_DEFS.length}종을 볼 수 있어요.`,
+          ),
+          h(
+            "div",
+            { class: "section-tools" },
+            h(
+              "button",
+              {
+                type: "button",
+                id: "btn-template-gallery",
+                class: "btn btn-ghost btn-sm",
+                "data-testid": "open-template-gallery",
+                onclick: handleOpenGallery,
+              },
+              icon("layers", 16),
+              `템플릿 갤러리 (${TEMPLATE_DEFS.length}종)`,
+            ),
+            h(
+              "button",
+              {
+                type: "button",
+                id: "btn-storyboard",
+                class: "btn btn-ghost btn-sm",
+                "data-testid": "open-storyboard",
+                onclick: handleOpenStoryboard,
+              },
+              icon("note", 16),
+              "스토리보드로 시작",
+            ),
+          ),
         ),
       ),
       h(
@@ -613,6 +869,116 @@ export async function mountHome(root: HTMLElement, ctx: HomeContext): Promise<()
       importError,
     );
 
+    const backupError = h("p", {
+      id: "backup-error",
+      class: "field-error import-error data-error",
+      role: "alert",
+      tabindex: "-1",
+      hidden: true,
+    });
+    const usageText =
+      storageInfo.usageBytes !== null
+        ? `이 사이트 사용량 약 ${formatBytes(storageInfo.usageBytes)}${storageInfo.quotaBytes !== null ? ` (브라우저가 허용한 공간 약 ${formatBytes(storageInfo.quotaBytes)})` : ""}`
+        : "브라우저가 저장 공간 사용량을 알려 주지 않아요.";
+    const dataSection = h(
+      "section",
+      { class: "import-zone data-zone", "aria-labelledby": "data-title" },
+      h(
+        "div",
+        { class: "import-copy" },
+        h("h2", { id: "data-title" }, "데이터 관리 · 전체 백업"),
+        h(
+          "p",
+          {},
+          `공연 ${projects.length} / ${MAX_PROJECTS}개 · 내 인형 ${savedPuppets.length} / ${MAX_SAVED_PUPPETS}개 · ${usageText}. 전체 백업은 모든 공연·내 인형·설정을 한 파일(5MB 이하)로 담아 다른 기기로 옮길 수 있어요.`,
+        ),
+        h(
+          "p",
+          { class: "field-hint" },
+          "저장 공간이 부족할 때는 사용하지 않는 공연을 삭제하거나, 먼저 전체 백업을 내려받아 두세요. 백업 복원은 ‘기존 데이터에 합치기’와 ‘백업으로 바꾸기’ 중에 고를 수 있어요.",
+        ),
+      ),
+      h(
+        "div",
+        { class: "import-actions" },
+        h(
+          "div",
+          { class: "data-actions-row" },
+          h(
+            "button",
+            {
+              type: "button",
+              id: "btn-export-backup",
+              class: "btn btn-ghost",
+              "data-testid": "export-backup",
+              onclick: () => void handleExportBackup(),
+            },
+            icon("download", 18),
+            "전체 백업 내보내기",
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              id: "btn-import-backup",
+              class: "btn btn-ghost",
+              "data-testid": "import-backup",
+              onclick: () => backupInput.click(),
+            },
+            icon("upload", 18),
+            "전체 백업 가져오기",
+          ),
+        ),
+        h("span", { class: "import-formats" }, "JSON · 5MB 이하 · 공연 10개 · 내 인형 20개 · 설정 포함"),
+      ),
+      backupInput,
+      backupError,
+    );
+
+    const welcomeStrip = settings.onboardingSeen
+      ? null
+      : h(
+          "section",
+          { class: "welcome-strip", "aria-labelledby": "welcome-title" },
+          h(
+            "div",
+            { class: "welcome-copy" },
+            h("span", { class: "welcome-badge" }, "처음이신가요?"),
+            h(
+              "p",
+              {},
+              h("strong", { id: "welcome-title" }, "3분 튜토리얼로 첫 공연을 만들어 보세요."),
+              " 인형 선택 → 관절 움직이기 → K 저장 → 재생 → 녹화를 실제 화면에서 차례로 안내해요.",
+            ),
+          ),
+          h(
+            "div",
+            { class: "welcome-actions" },
+            h(
+              "button",
+              {
+                type: "button",
+                id: "btn-start-tutorial",
+                class: "btn btn-primary btn-sm btn-pulse",
+                "data-testid": "start-tutorial",
+                onclick: () => void handleStartTutorial(),
+              },
+              icon("spark", 16),
+              "3분 튜토리얼 시작",
+            ),
+            h(
+              "button",
+              {
+                type: "button",
+                id: "btn-dismiss-onboarding",
+                class: "btn btn-ghost btn-sm",
+                onclick: () => void handleDismissOnboarding(),
+              },
+              "직접 만들어 볼게요",
+            ),
+          ),
+        );
+
     const shell = h(
       "div",
       { class: "home-shell" },
@@ -621,7 +987,7 @@ export async function mountHome(root: HTMLElement, ctx: HomeContext): Promise<()
         { class: "home-top" },
         h(
           "a",
-          { class: "brand", href: "#/home", "aria-label": "그림자 인형극 스튜디오 홈" },
+          { class: "brand", href: "#/home" },
           stampMark(46),
           h(
             "span",
@@ -629,6 +995,7 @@ export async function mountHome(root: HTMLElement, ctx: HomeContext): Promise<()
             h("span", { class: "brand-title" }, "그림자 인형극 스튜디오"),
             h("span", { class: "brand-sub" }, "도형으로 조립하고 빛으로 움직이는 종이 극장"),
           ),
+          h("span", { class: "sr-only" }, " 홈으로 이동"),
         ),
         h(
           "nav",
@@ -653,6 +1020,7 @@ export async function mountHome(root: HTMLElement, ctx: HomeContext): Promise<()
         ),
       ),
       bannerHost,
+      welcomeStrip,
       h(
         "main",
         { id: "main-content", tabindex: "-1", class: "home-main" },
@@ -689,6 +1057,17 @@ export async function mountHome(root: HTMLElement, ctx: HomeContext): Promise<()
                 icon("book", 19),
                 "수업 가이드 보기",
               ),
+              h(
+                "button",
+                {
+                  type: "button",
+                  id: "btn-hero-tutorial",
+                  class: "btn btn-ghost btn-xl",
+                  onclick: () => void handleStartTutorial(),
+                },
+                icon("spark", 19),
+                "3분 튜토리얼",
+              ),
             ),
             h(
               "ul",
@@ -721,6 +1100,7 @@ export async function mountHome(root: HTMLElement, ctx: HomeContext): Promise<()
         templateSection,
         showsSection,
         importSection,
+        dataSection,
       ),
       h(
         "footer",
@@ -750,6 +1130,19 @@ export async function mountHome(root: HTMLElement, ctx: HomeContext): Promise<()
   }
 
   await reloadProjects();
+  // 공유 링크 처리 등 라우터가 남긴 안내 메시지
+  try {
+    const rawFlash = sessionStorage.getItem("shadow-puppet-flash");
+    if (rawFlash) {
+      sessionStorage.removeItem("shadow-puppet-flash");
+      const flash = JSON.parse(rawFlash) as { kind?: string; message?: string };
+      if (typeof flash.message === "string") {
+        pendingFlash = { kind: flash.kind === "error" ? "error" : "success", message: flash.message };
+      }
+    }
+  } catch {
+    // 안내 메시지를 읽지 못해도 홈은 정상 표시한다.
+  }
   if (disposed) return () => undefined;
   renderHome();
 

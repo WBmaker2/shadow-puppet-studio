@@ -1,4 +1,5 @@
 import { charLength, deepClone, isFiniteNumber } from "../domain/math";
+import { migrateProjectPayload } from "../domain/migrations";
 import {
   BACKGROUND_TONES,
   EFFECT_KINDS,
@@ -346,7 +347,9 @@ function validateEffect(raw: unknown, durationSec: number): EffectEvent {
  * 프로젝트 JSON을 검증하고 화이트리스트 필드만 담은 새 Project를 돌려준다.
  * 하나라도 잘못되면 ProjectFileError 메시지를 던진다.
  */
-export function validateProjectPayload(input: unknown): Project {
+export function validateProjectPayload(rawInput: unknown): Project {
+  // 이전 버전(예: v0) 프로젝트는 최신 스키마로 단계적으로 변환한 뒤 검증한다.
+  const input = migrateProjectPayload(rawInput);
   if (!isObject(input)) {
     fail("그림자 인형극 스튜디오 프로젝트 파일이 아니에요. 파일 형식을 확인해 주세요.");
   }

@@ -83,7 +83,8 @@ export function openDialog(opts: OpenDialogOptions): DialogHandle {
     closeBtn,
   );
 
-  const body = h("div", { class: "modal-body" });
+  // 스크롤되는 본문 영역은 키보드로도 스크롤할 수 있어야 한다. (axe scrollable-region-focusable)
+  const body = h("div", { class: "modal-body", tabindex: "0" });
   if (typeof opts.content === "string") body.appendChild(h("p", {}, opts.content));
   else body.appendChild(opts.content);
 

@@ -385,10 +385,13 @@ export class EffectPlayer {
     }
   }
 
-  /** 공연 재생 시작 시: fromTimeSec 이후 효과음만 현재 Web Audio 시계에 맞춰 예약한다. */
+  /**
+   * 공연 재생 시작 시: fromTimeSec 이후 효과음만 현재 Web Audio 시계에 맞춰 예약한다.
+   * speed(0.5× 등)로 미리보기 속도를 늦추면 효과음 예약 간격도 같은 비율로 늘어난다.
+   */
   start(
     effects: EffectEvent[],
-    opts: { enabled: boolean; volume: number; fromTimeSec?: number; leadSec?: number },
+    opts: { enabled: boolean; volume: number; fromTimeSec?: number; leadSec?: number; speed?: number },
   ): void {
     this.stop();
     const plan = planEffectSchedule(effects, {
@@ -402,13 +405,14 @@ export class EffectPlayer {
     if (ctx.state === "suspended") {
       void ctx.resume().catch(() => undefined);
     }
+    const speed = clamp(opts.speed ?? 1, 0.25, 2);
     const base = ctx.currentTime + (opts.leadSec ?? 0.05);
     for (const planned of plan) {
       scheduleEffect(
         planned.kind,
         ctx,
         this.comp,
-        base + planned.delaySec,
+        base + planned.delaySec / speed,
         clamp(opts.volume, 0, 1),
         this.active,
       );

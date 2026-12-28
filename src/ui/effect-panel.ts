@@ -7,7 +7,7 @@ import {
   type EffectKind,
   type Settings,
 } from "../domain/types";
-import { clear, errorMessage, h, withFocusPreserved } from "./dom";
+import { clear, errorMessage, h, makeSectionsCollapsible, withFocusPreserved } from "./dom";
 import { icon } from "./icons";
 
 export type EffectPanelActions = {
@@ -49,6 +49,7 @@ export class EffectPanel {
     withFocusPreserved(this.container, () => {
       clear(this.container);
       this.container.appendChild(this.build());
+      makeSectionsCollapsible(this.container);
     });
   }
 

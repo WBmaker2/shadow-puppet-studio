@@ -1,11 +1,66 @@
+import { uid } from "../domain/ids";
+import { normalizeTitle, uniqueTitle } from "../domain/project";
+import { decodeSharedProject, parseShareHash } from "../domain/share";
+import { MAX_PROJECTS } from "../domain/types";
+import { listProjects, putProject } from "../storage/idb";
 import { mountEditor } from "../ui/editor";
 import { mountHome } from "../ui/home";
 import { announceGlobal, errorMessage, h, clear } from "../ui/dom";
 
 type Cleanup = () => void | Promise<void>;
 
+function setHomeFlash(kind: "success" | "error", message: string): void {
+  try {
+    sessionStorage.setItem("shadow-puppet-flash", JSON.stringify({ kind, message }));
+  } catch {
+    // 저장소를 못 쓰면 안내가 생략된다.
+  }
+}
+
 /**
- * 해시 라우터: #/home, #/edit/:id
+ * #/import?d=... 공유 링크를 처리한다.
+ * 성공하면 편집기 해시를, 실패하면 홈 해시를 돌려주며 홈에 안내 메시지를 남긴다.
+ */
+async function resolveShareImport(encoded: string): Promise<string> {
+  try {
+    const decoded = await decodeSharedProject(encoded);
+    if (!decoded.ok) {
+      setHomeFlash("error", decoded.error);
+      return "#/home";
+    }
+    let existing: Awaited<ReturnType<typeof listProjects>> = [];
+    try {
+      existing = await listProjects();
+    } catch (error) {
+      setHomeFlash("error", errorMessage(error));
+      return "#/home";
+    }
+    if (existing.length >= MAX_PROJECTS) {
+      setHomeFlash(
+        "error",
+        "공연은 최대 10개까지 저장할 수 있어요. 사용하지 않는 공연을 삭제한 뒤 공유 링크를 다시 열어 주세요.",
+      );
+      return "#/home";
+    }
+    const collision = existing.some((p) => p.id === decoded.project.id);
+    const project = collision
+      ? {
+          ...decoded.project,
+          id: uid("project"),
+          title: normalizeTitle(uniqueTitle(decoded.project.title, " (공유받음)")),
+          updatedAt: Date.now(),
+        }
+      : decoded.project;
+    await putProject(project);
+    return `#/edit/${encodeURIComponent(project.id)}`;
+  } catch (error) {
+    setHomeFlash("error", errorMessage(error, "공유 링크를 여는 중 문제가 생겼어요. 링크를 다시 확인해 주세요."));
+    return "#/home";
+  }
+}
+
+/**
+ * 해시 라우터: #/home, #/edit/:id, #/import?d=...
  * 화면 전환 시 이전 화면 정리(자동 저장 flush, 녹화 정리)를 끝낸 뒤 다음 화면을 그린다.
  */
 export function createRouter(root: HTMLElement): () => void {
@@ -30,11 +85,7 @@ export function createRouter(root: HTMLElement): () => void {
         { class: "editor-missing", role: "alert" },
         h("h1", {}, "화면을 열지 못했어요"),
         h("p", {}, message),
-        h(
-          "a",
-          { class: "btn btn-primary btn-lg btn-pulse", href: "#/home" },
-          "홈으로 돌아가기",
-        ),
+        h("a", { class: "btn btn-primary btn-lg btn-pulse", href: "#/home" }, "홈으로 돌아가기"),
       ),
     );
     announceGlobal(message);
@@ -62,6 +113,13 @@ export function createRouter(root: HTMLElement): () => void {
         if (stopped) return;
 
         const hash = location.hash || "#/home";
+        const shared = parseShareHash(hash);
+        if (shared !== null) {
+          const target = await resolveShareImport(shared);
+          history.replaceState(null, "", target);
+          pending = true;
+          continue;
+        }
         const editMatch = /^#\/edit\/([^/?#]+)$/.exec(hash);
         if (editMatch) {
           const id = decodeURIComponent(editMatch[1]);

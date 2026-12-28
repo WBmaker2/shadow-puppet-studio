@@ -42,6 +42,7 @@ import {
   MAX_KEYFRAMES,
   MAX_SUBTITLES,
   MIN_DURATION,
+  type BackgroundTone,
   type Easing,
   type EffectEvent,
   type EffectKind,
@@ -81,7 +82,8 @@ export type EditorEvent =
   | { type: "poses"; puppetId?: string }
   | { type: "selection"; puppetId: string | null; partId: string | null; propId: string | null }
   | { type: "playback"; playing: boolean }
-  | { type: "history" };
+  | { type: "history" }
+  | { type: "clipboard" };
 
 type Listener = (event: EditorEvent) => void;
 
@@ -107,6 +109,20 @@ export class EditorStore {
   selectedPartId: string | null = null;
   selectedPropId: string | null = null;
   livePoses: Record<string, PoseValue> = {};
+  /** Shift+클릭으로 함께 선택한 추가 인형 id (대표 인형은 selectedPuppetId) */
+  private groupIds: string[] = [];
+  /** 현재 세션에서 복사한 포즈 (저장되지 않음) */
+  poseClipboard: PoseValue | null = null;
+  /** 복사한 포즈의 파츠 id·이름 순서 — 다른 인형에 붙여넣을 때 이름으로 관절을 이어 준다. */
+  private poseClipboardParts: Array<{ id: string; name: string }> = [];
+
+  get groupPuppetIds(): string[] {
+    return this.groupIds.filter((id) => id !== this.selectedPuppetId && this._project.puppets.some((p) => p.id === id));
+  }
+
+  get selectedGroupIds(): string[] {
+    return this.selectedPuppetId ? [this.selectedPuppetId, ...this.groupPuppetIds] : [];
+  }
 
   constructor(project: Project) {
     this._project = deepClone(project);
@@ -190,6 +206,7 @@ export class EditorStore {
     restored.updatedAt = Date.now();
     this._project = restored;
     this.currentTime = clampTime(this.currentTime, restored.durationSec, true);
+    this.groupIds = [];
     this.pruneSelectionState();
     this.syncLivePosesInternal(this.currentTime);
     this.emit({ type: "project", reason: "history" });
@@ -236,10 +253,11 @@ export class EditorStore {
 
   selectPuppet(puppetId: string | null, partId?: string | null): void {
     if (puppetId === null) {
-      if (this.selectedPuppetId === null && this.selectedPartId === null && this.selectedPropId === null) return;
+      if (this.selectedPuppetId === null && this.selectedPartId === null && this.selectedPropId === null && this.groupIds.length === 0) return;
       this.selectedPuppetId = null;
       this.selectedPartId = null;
       this.selectedPropId = null;
+      this.groupIds = [];
       this.emitSelection();
       return;
     }
@@ -248,6 +266,8 @@ export class EditorStore {
     const prevPuppet = this.selectedPuppetId;
     const prevPart = this.selectedPartId;
     const prevProp = this.selectedPropId;
+    const hadGroup = this.groupIds.length > 0;
+    this.groupIds = [];
     this.selectedPuppetId = puppetId;
     this.selectedPropId = null;
     if (partId !== undefined) {
@@ -255,9 +275,39 @@ export class EditorStore {
     } else if (prevPuppet !== puppetId || !this.selectedPartId || !getPart(puppet, this.selectedPartId)) {
       this.selectedPartId = null;
     }
-    if (prevPuppet !== this.selectedPuppetId || prevPart !== this.selectedPartId || prevProp !== this.selectedPropId) {
+    if (
+      prevPuppet !== this.selectedPuppetId ||
+      prevPart !== this.selectedPartId ||
+      prevProp !== this.selectedPropId ||
+      hadGroup
+    ) {
       this.emitSelection();
     }
+  }
+
+  /** Shift+클릭으로 대표 인형 외의 인형을 함께 선택/해제한다. */
+  toggleGroupPuppet(puppetId: string): boolean {
+    if (!this._project.puppets.some((p) => p.id === puppetId)) return false;
+    if (!this.selectedPuppetId) {
+      this.selectPuppet(puppetId);
+      return true;
+    }
+    if (puppetId === this.selectedPuppetId) return false;
+    const existing = this.groupIds.indexOf(puppetId);
+    if (existing >= 0) {
+      this.groupIds.splice(existing, 1);
+      this.emitSelection();
+      return false;
+    }
+    this.groupIds.push(puppetId);
+    this.emitSelection();
+    return true;
+  }
+
+  clearGroupSelection(): void {
+    if (this.groupIds.length === 0) return;
+    this.groupIds = [];
+    this.emitSelection();
   }
 
   selectPart(partId: string | null): void {
@@ -281,18 +331,27 @@ export class EditorStore {
       return;
     }
     if (!this._project.props.some((p) => p.id === propId)) return;
-    const prev = `${this.selectedPuppetId}|${this.selectedPartId}|${this.selectedPropId}`;
+    const prev = `${this.selectedPuppetId}|${this.selectedPartId}|${this.selectedPropId}|${this.groupIds.join(",")}`;
     this.selectedPropId = propId;
     this.selectedPuppetId = null;
     this.selectedPartId = null;
-    if (prev !== `null|null|${propId}`) this.emitSelection();
+    this.groupIds = [];
+    if (prev !== `null|null|${propId}|`) this.emitSelection();
   }
 
   clearSelection(): void {
-    if (this.selectedPuppetId === null && this.selectedPartId === null && this.selectedPropId === null) return;
+    if (
+      this.selectedPuppetId === null &&
+      this.selectedPartId === null &&
+      this.selectedPropId === null &&
+      this.groupIds.length === 0
+    ) {
+      return;
+    }
     this.selectedPuppetId = null;
     this.selectedPartId = null;
     this.selectedPropId = null;
+    this.groupIds = [];
     this.emitSelection();
   }
 
@@ -319,6 +378,11 @@ export class EditorStore {
     }
     if (this.selectedPropId && !this._project.props.some((p) => p.id === this.selectedPropId)) {
       this.selectedPropId = null;
+      changed = true;
+    }
+    const validGroup = this.groupIds.filter((id) => this._project.puppets.some((p) => p.id === id));
+    if (validGroup.length !== this.groupIds.length) {
+      this.groupIds = validGroup;
       changed = true;
     }
     return changed;
@@ -508,6 +572,102 @@ export class EditorStore {
       },
       { label: "키프레임 보간 변경", reason: "keyframes" },
     );
+  }
+
+  /** 선택한 키프레임의 포즈를 현재 시각에 복제한다. */
+  duplicateKeyframeToCurrent(keyframeId: string): number {
+    const puppetId = this.selectedPuppetId;
+    if (!puppetId) throw new Error("먼저 인형을 선택해 주세요.");
+    const puppet = this._project.puppets.find((p) => p.id === puppetId);
+    if (!puppet) throw new Error("선택한 인형을 찾지 못했어요.");
+    const track = trackFor(this._project, puppetId);
+    const source = track?.keyframes.find((kf) => kf.id === keyframeId);
+    if (!track || !source) throw new Error("복제할 키프레임을 찾지 못했어요.");
+    const targetTime = roundTime(clampTime(this.currentTime, this._project.durationSec, true));
+    if (Math.abs(targetTime - source.timeSec) < 0.005) {
+      throw new Error("현재 시각이 원본 키프레임과 같아요. 다른 시각으로 이동한 뒤 복제해 주세요.");
+    }
+    if (keyframeAt(track, targetTime)) {
+      throw new KeyframeExistsError(targetTime);
+    }
+    const nextTrack = saveKeyframeDomain(track, targetTime, source.pose, source.easing);
+    this.update(
+      (draft) => {
+        const idx = draft.tracks.findIndex((t) => t.puppetId === puppetId);
+        if (idx >= 0) draft.tracks[idx] = nextTrack;
+      },
+      { label: `${puppet.name} 키프레임 복제`, reason: "keyframes" },
+    );
+    return targetTime;
+  }
+
+  /* ───────────────────────── 포즈 클립보드 ───────────────────────── */
+
+  copySelectedPose(): boolean {
+    const puppetId = this.selectedPuppetId;
+    const puppet = puppetId ? this._project.puppets.find((p) => p.id === puppetId) : undefined;
+    if (!puppetId || !puppet) return false;
+    const live = this.livePoses[puppetId] ?? poseAt(trackFor(this._project, puppetId), this.currentTime, basePose(puppet));
+    this.poseClipboard = clonePose(live);
+    this.poseClipboardParts = puppet.parts.map((part) => ({ id: part.id, name: part.name }));
+    this.emit({ type: "clipboard" });
+    return true;
+  }
+
+  /**
+   * 복사해 둔 포즈를 선택한 인형에게 붙여넣는다.
+   * 파츠 id가 같으면 그대로, 다르면 같은 이름의 파츠(예: ‘머리’, ‘왼팔’)에 각도를 옮기고
+   * 짝이 없는 파츠는 현재 값/기본값을 유지한다.
+   */
+  pastePoseToSelected(): boolean {
+    const clipboard = this.poseClipboard;
+    const puppetId = this.selectedPuppetId;
+    const puppet = puppetId ? this._project.puppets.find((p) => p.id === puppetId) : undefined;
+    if (!clipboard || !puppetId || !puppet) return false;
+    const live = this.livePoses[puppetId] ?? poseAt(trackFor(this._project, puppetId), this.currentTime, basePose(puppet));
+    const next = clonePose(live);
+    next.root = { ...clipboard.root };
+    next.opacity = clipboard.opacity;
+    const angleByName = new Map<string, number>();
+    for (const source of this.poseClipboardParts) {
+      const angle = clipboard.angles[source.id];
+      if (typeof angle === "number" && !angleByName.has(source.name)) angleByName.set(source.name, angle);
+    }
+    for (const part of puppet.parts) {
+      next.angles[part.id] =
+        clipboard.angles[part.id] ?? angleByName.get(part.name) ?? live.angles[part.id] ?? part.angleDeg;
+    }
+    this.commitLivePose(puppetId, next, { label: "포즈 붙여넣기", reason: "pose" });
+    return true;
+  }
+
+  /* ───────────────────────── 소품·무대 세트 ───────────────────────── */
+
+  /** 배경 톤과 소품 구성을 한 번에 적용한다. (무대 세트) */
+  applyStageSet(
+    background: BackgroundTone,
+    propSpecs: Array<{ kind: PropKind; x: number; y: number; scale: number; flipX: boolean }>,
+  ): boolean {
+    const changed = this.update(
+      (draft) => {
+        draft.background = background;
+        draft.props = propSpecs.slice(0, 12).map((spec, index) => ({
+          id: uid("prop"),
+          kind: spec.kind,
+          x: roundTo(clamp(spec.x, 0, 960), 1),
+          y: roundTo(clamp(spec.y, 0, 540), 1),
+          scale: roundTo(clamp(spec.scale, 0.2, 3), 3),
+          flipX: Boolean(spec.flipX),
+          layer: index + 1,
+        }));
+      },
+      { label: "무대 세트 적용", reason: "props" },
+    );
+    if (changed && this.selectedPropId) {
+      this.selectedPropId = null;
+      this.emitSelection();
+    }
+    return changed;
   }
 
   /* ───────────────────────── 프로젝트 설정 ───────────────────────── */
@@ -755,13 +915,35 @@ export class EditorStore {
     const nextPoses = { ...this.livePoses };
     delete nextPoses[id];
     this.livePoses = nextPoses;
+    const wasInGroup = this.groupIds.includes(id);
+    this.groupIds = this.groupIds.filter((gid) => gid !== id);
     this.emit({ type: "poses" });
     if (this.selectedPuppetId === id) {
       this.selectPuppet(remaining[0]?.id ?? null);
     } else if (this.selectedPropId && !this._project.props.some((p) => p.id === this.selectedPropId)) {
       this.selectedPropId = null;
+    } else if (wasInGroup) {
+      this.emitSelection();
     }
     return puppet.name;
+  }
+
+  /** 인형 그리기 순서(레이어)를 한 칸 앞(dir=1) 또는 뒤(dir=-1)로 옮긴다. */
+  movePuppetOrder(puppetId: string, dir: 1 | -1): boolean {
+    const puppet = this._project.puppets.find((p) => p.id === puppetId);
+    if (!puppet) return false;
+    let moved = false;
+    this.update(
+      (draft) => {
+        const index = draft.puppets.findIndex((p) => p.id === puppetId);
+        const target = index + dir;
+        if (index < 0 || target < 0 || target >= draft.puppets.length) return;
+        [draft.puppets[index], draft.puppets[target]] = [draft.puppets[target], draft.puppets[index]];
+        moved = true;
+      },
+      { label: dir === 1 ? `${puppet.name} 인형을 앞으로` : `${puppet.name} 인형을 뒤로`, reason: "structure" },
+    );
+    return moved;
   }
 
   /**

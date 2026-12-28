@@ -215,6 +215,22 @@ export function keyframeAt(track: PuppetTrack | undefined, t: number): Keyframe 
   return track.keyframes.find((kf) => Math.abs(kf.timeSec - timeSec) < 0.0001);
 }
 
+/** 현재 시각 기준 이전·다음 키프레임 (온전 스킨 표시용) */
+export function neighborKeyframes(
+  track: PuppetTrack | undefined,
+  t: number,
+  tolerance = 0.02,
+): { prev: Keyframe | null; next: Keyframe | null } {
+  const list = track?.keyframes ?? [];
+  let prev: Keyframe | null = null;
+  let next: Keyframe | null = null;
+  for (const kf of list) {
+    if (kf.timeSec < t - tolerance) prev = kf;
+    else if (kf.timeSec > t + tolerance && !next) next = kf;
+  }
+  return { prev, next };
+}
+
 /** 현재 시각과 사실상 같은(±0.02초) 키프레임 */
 export function keyframeNear(track: PuppetTrack | undefined, t: number, tolerance = 0.02): Keyframe | undefined {
   if (!track) return undefined;

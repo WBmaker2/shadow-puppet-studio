@@ -1,63 +1,115 @@
 import { EditorStore } from "../app/store";
 import { clamp, normalizeAngle, roundTo } from "../domain/math";
-import { clonePose } from "../domain/pose";
+import { clonePose, poseAt } from "../domain/pose";
+import { pickPropAt, propCornerHandles } from "../domain/prop-geometry";
 import {
+  type Bounds,
   basePose,
+  computePuppetBounds,
   getPart,
   jointDragContext,
   pickJointHandle,
   pickPuppetPartAt,
-  poseInProject,
   rotateJoint,
   trackFor,
 } from "../domain/puppet";
-import { poseAt } from "../domain/pose";
-import { STAGE_H, STAGE_W, type PoseValue, type Puppet } from "../domain/types";
+import {
+  PROP_LABELS,
+  STAGE_CENTER_X,
+  STAGE_FLOOR_Y,
+  STAGE_H,
+  STAGE_W,
+  type PoseValue,
+  type Puppet,
+  type PuppetRoot,
+  type SnapGuides,
+} from "../domain/types";
 
-type DragState =
-  | {
-      kind: "joint";
-      pointerId: number;
-      puppetId: string;
-      partId: string;
-      partName: string;
-      startPointerAngle: number;
-      startAngleDeg: number;
-      lastAngle: number;
-      lastBucket: number;
-    }
-  | {
-      kind: "puppet";
-      pointerId: number;
-      puppetId: string;
-      puppetName: string;
-      startPointer: { x: number; y: number };
-      startRoot: PoseValue["root"];
-      moved: boolean;
-    };
+type JointDrag = {
+  kind: "joint";
+  pointerId: number;
+  puppetId: string;
+  partId: string;
+  partName: string;
+  startPointerAngle: number;
+  startAngleDeg: number;
+  lastAngle: number;
+  lastBucket: number;
+};
+
+type PuppetDrag = {
+  kind: "puppet";
+  pointerId: number;
+  puppetIds: string[];
+  primaryId: string;
+  startPointer: { x: number; y: number };
+  startRoots: Record<string, PuppetRoot>;
+  startBounds: Bounds;
+  moved: boolean;
+};
+
+type PropDrag = {
+  kind: "prop";
+  pointerId: number;
+  propId: string;
+  propLabel: string;
+  startPointer: { x: number; y: number };
+  startX: number;
+  startY: number;
+  moved: boolean;
+};
+
+type PropResize = {
+  kind: "prop-resize";
+  pointerId: number;
+  propId: string;
+  propLabel: string;
+  anchor: { x: number; y: number };
+  startDistance: number;
+  startScale: number;
+  lastScale: number;
+};
+
+type DragState = JointDrag | PuppetDrag | PropDrag | PropResize;
+
+export type StageViewOptions = {
+  canvas: HTMLCanvasElement;
+  store: EditorStore;
+  announce: (message: string) => void;
+  /** 드래그 중 중앙선·바닥선 스냅 가이드 (null이면 숨김) */
+  onGuidesChange?: (guides: SnapGuides | null) => void;
+};
+
+function unionBounds(list: Bounds[]): Bounds {
+  if (list.length === 0) return { minX: 0, minY: 0, maxX: 0, maxY: 0 };
+  return list.reduce((acc, b) => ({
+    minX: Math.min(acc.minX, b.minX),
+    minY: Math.min(acc.minY, b.minY),
+    maxX: Math.max(acc.maxX, b.maxX),
+    maxY: Math.max(acc.maxY, b.maxY),
+  }));
+}
 
 /**
- * 무대 캔버스의 포인터·키보드 입력을 편집기 Store의 포즈 변경으로 연결한다.
- * 렌더링은 Editor가 담당하고, 이 클래스는 히트 테스트·드래그·접근성 안내만 맡는다.
+ * 무대 캔버스의 포인터·키보드 입력을 편집기 Store의 포즈·소품 변경으로 연결한다.
+ * 우선순위: 선택 소품 모서리 핸들 → 선택 인형 관절 핸들 → 인형(Shift+클릭 함께 선택) → 소품 → 빈 무대.
  */
 export class StageView {
   private canvas: HTMLCanvasElement;
   private store: EditorStore;
   private announce: (message: string) => void;
+  private onGuidesChange?: (guides: SnapGuides | null) => void;
   private drag: DragState | null = null;
 
-  constructor(opts: {
-    canvas: HTMLCanvasElement;
-    store: EditorStore;
-    announce: (message: string) => void;
-  }) {
+  constructor(opts: StageViewOptions) {
     this.canvas = opts.canvas;
     this.store = opts.store;
     this.announce = opts.announce;
+    this.onGuidesChange = opts.onGuidesChange;
     this.canvas.addEventListener("pointerdown", this.onPointerDown);
     this.canvas.addEventListener("pointermove", this.onPointerMove);
     this.canvas.addEventListener("pointerup", this.onPointerUp);
-    this.canvas.addEventListener("pointercancel", this.onPointerUp);
+    this.canvas.addEventListener("pointercancel", this.onPointerCancel);
     this.canvas.addEventListener("keydown", this.onKeyDown);
     this.canvas.addEventListener("contextmenu", this.onContextMenu);
   }
@@ -70,7 +122,7 @@ export class StageView {
     this.canvas.removeEventListener("pointerdown", this.onPointerDown);
     this.canvas.removeEventListener("pointermove", this.onPointerMove);
     this.canvas.removeEventListener("pointerup", this.onPointerUp);
-    this.canvas.removeEventListener("pointercancel", this.onPointerUp);
+    this.canvas.removeEventListener("pointercancel", this.onPointerCancel);
     this.canvas.removeEventListener("keydown", this.onKeyDown);
     this.canvas.removeEventListener("contextmenu", this.onContextMenu);
     if (this.drag) {
@@ -81,6 +133,7 @@ export class StageView {
       }
       this.drag = null;
     }
+    this.onGuidesChange?.(null);
   }
 
   private toDesign(event: PointerEvent): { x: number; y: number } {
@@ -103,19 +156,56 @@ export class StageView {
     return poseAt(trackFor(this.store.project, puppet.id), this.store.currentTime, basePose(puppet));
   }
 
+  private beginCapture(event: PointerEvent): void {
+    this.canvas.setPointerCapture(event.pointerId);
+    this.canvas.focus({ preventScroll: true });
+    event.preventDefault();
+  }
+
   private onPointerDown = (event: PointerEvent): void => {
     if (event.pointerType === "mouse" && event.button !== 0) return;
     if (this.store.playing || this.drag) return;
     const point = this.toDesign(event);
     const scale = Math.max(0.2, this.designScale());
-    const handleRadius = (event.pointerType === "touch" ? 16 : 10) / scale;
+    const handleRadius = Math.max(11, (event.pointerType === "touch" ? 16 : 10) / scale);
     const store = this.store;
 
-    // (1) 선택한 인형의 관절 핸들 → 회전 드래그
+    // (1) 선택한 소품의 모서리 핸들 → 크기 조절
+    const selectedProp = store.project.props.find((p) => p.id === store.selectedPropId);
+    if (selectedProp) {
+      let best: { x: number; y: number } | null = null;
+      let bestDist = Infinity;
+      for (const handle of propCornerHandles(selectedProp)) {
+        const dist = Math.hypot(handle.x - point.x, handle.y - point.y);
+        if (dist <= handleRadius && dist < bestDist) {
+          best = handle;
+          bestDist = dist;
+        }
+      }
+      if (best) {
+        const propLabel = PROP_LABELS[selectedProp.kind];
+        store.beginTransaction();
+        this.drag = {
+          kind: "prop-resize",
+          pointerId: event.pointerId,
+          propId: selectedProp.id,
+          propLabel,
+          anchor: { x: selectedProp.x, y: selectedProp.y },
+          startDistance: Math.max(1, Math.hypot(point.x - selectedProp.x, point.y - selectedProp.y)),
+          startScale: selectedProp.scale,
+          lastScale: selectedProp.scale,
+        };
+        this.beginCapture(event);
+        this.announce(`${propLabel} 소품 크기 조절, ${Math.round(selectedProp.scale * 100)}%`);
+        return;
+      }
+    }
+
+    // (2) 선택한 인형의 관절 핸들 → 회전 드래그
     const selected = store.project.puppets.find((p) => p.id === store.selectedPuppetId);
     if (selected) {
       const pose = this.currentPose(selected);
-      const handle = pickJointHandle(selected, pose, point, Math.max(handleRadius, 11));
+      const handle = pickJointHandle(selected, pose, point, handleRadius);
       if (handle) {
         const part = getPart(selected, handle.partId);
         const context = jointDragContext(selected, pose, handle.partId, point);
@@ -133,40 +223,94 @@ export class StageView {
             lastAngle: context.startAngleDeg,
             lastBucket: Math.round(context.startAngleDeg / 5),
           };
-          this.canvas.setPointerCapture(event.pointerId);
-          this.canvas.focus({ preventScroll: true });
-          event.preventDefault();
+          this.beginCapture(event);
           this.announce(`${part.name} 관절 선택, ${Math.round(context.startAngleDeg)}도`);
           return;
         }
       }
     }
 
-    // (2) 인형 본체 → 선택 + 이동 드래그
+    // (3) 인형 본체 → 선택(Shift+클릭은 함께 선택) + 이동 드래그
     const margin = 3 / scale;
     const pick = pickPuppetPartAt(store.project, store.currentTime, point, store.livePoses, margin);
     if (pick) {
-      const pose = pick.pose;
-      store.selectPuppet(pick.puppet.id, pick.part.id);
+      const hitId = pick.puppet.id;
+      const primary = store.selectedPuppetId;
+      if (event.shiftKey && primary && hitId !== primary) {
+        const added = store.toggleGroupPuppet(hitId);
+        const count = store.selectedGroupIds.length;
+        this.canvas.focus({ preventScroll: true });
+        event.preventDefault();
+        this.announce(
+          added
+            ? `${pick.puppet.name}을(를) 함께 선택했어요. 함께 선택 ${count}개.`
+            : `${pick.puppet.name}을(를) 함께 선택에서 뺐어요. 함께 선택 ${count}개.`,
+        );
+        return;
+      }
+
+      const currentGroup = store.selectedGroupIds;
+      let dragIds: string[];
+      if (!event.shiftKey && currentGroup.length > 1 && currentGroup.includes(hitId)) {
+        // 이미 함께 선택한 인형을 잡으면 그룹 전체를 함께 옮긴다.
+        dragIds = [...currentGroup];
+      } else {
+        store.selectPuppet(hitId, pick.part.id);
+        dragIds = [hitId];
+      }
+
+      const startRoots: Record<string, PuppetRoot> = {};
+      const boundsList: Bounds[] = [];
+      for (const id of dragIds) {
+        const member = store.project.puppets.find((p) => p.id === id);
+        if (!member) continue;
+        const pose = this.currentPose(member);
+        startRoots[id] = { ...pose.root };
+        boundsList.push(computePuppetBounds(member, pose));
+      }
+      const primaryId = store.selectedPuppetId ?? hitId;
       store.beginTransaction();
       this.drag = {
         kind: "puppet",
         pointerId: event.pointerId,
-        puppetId: pick.puppet.id,
-        puppetName: pick.puppet.name,
+        puppetIds: dragIds,
+        primaryId,
         startPointer: point,
-        startRoot: { ...pose.root },
+        startRoots,
+        startBounds: unionBounds(boundsList),
         moved: false,
       };
-      this.canvas.setPointerCapture(event.pointerId);
-      this.canvas.focus({ preventScroll: true });
-      event.preventDefault();
-      const angle = pose.angles[pick.part.id] ?? pick.part.angleDeg;
-      this.announce(`${pick.puppet.name} 선택, ${pick.part.name} ${Math.round(angle)}도`);
+      this.beginCapture(event);
+      if (dragIds.length > 1) {
+        this.announce(`${dragIds.length}개 인형을 함께 선택했어요. 끌어서 함께 옮길 수 있어요.`);
+      } else {
+        this.announce(`${pick.puppet.name} 선택, ${pick.part.name} ${Math.round(pick.pose.angles[pick.part.id] ?? pick.part.angleDeg)}도`);
+      }
       return;
     }
 
-    // (3) 빈 무대 → 선택 해제
+    // (4) 소품 본체 → 선택 + 이동 드래그
+    const prop = pickPropAt(store.project, point, 4 / scale);
+    if (prop) {
+      const propLabel = PROP_LABELS[prop.kind];
+      store.selectProp(prop.id);
+      store.beginTransaction();
+      this.drag = {
+        kind: "prop",
+        pointerId: event.pointerId,
+        propId: prop.id,
+        propLabel,
+        startPointer: point,
+        startX: prop.x,
+        startY: prop.y,
+        moved: false,
+      };
+      this.beginCapture(event);
+      this.announce(`${propLabel} 소품 선택, 위치 ${Math.round(prop.x)}, ${Math.round(prop.y)}`);
+      return;
+    }
+
+    // (5) 빈 무대 → 선택 해제
     store.clearSelection();
     this.announce("무대 선택을 해제했어요.");
   };
@@ -175,11 +319,12 @@ export class StageView {
     const drag = this.drag;
     if (!drag || drag.pointerId !== event.pointerId) return;
     const store = this.store;
+    const point = this.toDesign(event);
+
     if (drag.kind === "joint") {
       const puppet = store.project.puppets.find((p) => p.id === drag.puppetId);
       const pose = puppet ? this.currentPose(puppet) : null;
       if (!puppet || !pose) return;
-      const point = this.toDesign(event);
       let angle: number;
       try {
         angle = rotateJoint(puppet, drag.partId, point, {
@@ -204,7 +349,6 @@ export class StageView {
       });
       drag.lastAngle = angle;
       const bucket = Math.round(angle / 5);
-      // 접근성: 매 픽셀이 아니라 5° 단위가 바뀔 때만 읽어 준다.
       if (bucket !== drag.lastBucket) {
         drag.lastBucket = bucket;
         this.announce(`${drag.partName} 관절 ${Math.round(angle)}도`);
@@ -212,55 +356,145 @@ export class StageView {
       return;
     }
 
-    const puppet = store.project.puppets.find((p) => p.id === drag.puppetId);
-    const pose = puppet ? store.livePoses[drag.puppetId] : null;
-    if (!puppet || !pose) return;
-    const point = this.toDesign(event);
-    const dx = point.x - drag.startPointer.x;
-    const dy = point.y - drag.startPointer.y;
-    if (Math.hypot(dx, dy) > 2) drag.moved = true;
-    if (!drag.moved) return;
-    const nextPose = clonePose(pose);
-    nextPose.root.x = roundTo(clamp(drag.startRoot.x + dx, 20, 940), 1);
-    nextPose.root.y = roundTo(clamp(drag.startRoot.y + dy, 20, 520), 1);
-    if (nextPose.root.x === pose.root.x && nextPose.root.y === pose.root.y) return;
-    store.applyLivePose(drag.puppetId, nextPose, {
-      label: `${drag.puppetName} 위치 이동`,
-      reason: "pose",
-    });
+    if (drag.kind === "puppet") {
+      const dxRaw = point.x - drag.startPointer.x;
+      const dyRaw = point.y - drag.startPointer.y;
+      if (!drag.moved && Math.hypot(dxRaw, dyRaw) > 2) drag.moved = true;
+      if (!drag.moved) return;
+
+      let dx = dxRaw;
+      let dy = dyRaw;
+      let guides: SnapGuides | null = null;
+      if (!event.altKey) {
+        const nextGuides: SnapGuides = {};
+        const boundsCenterX = (drag.startBounds.minX + drag.startBounds.maxX) / 2 + dx;
+        if (Math.abs(boundsCenterX - STAGE_CENTER_X) <= 8) {
+          dx += STAGE_CENTER_X - boundsCenterX;
+          nextGuides.vertical = STAGE_CENTER_X;
+        }
+        const boundsBottom = drag.startBounds.maxY + dy;
+        if (Math.abs(boundsBottom - STAGE_FLOOR_Y) <= 8) {
+          dy += STAGE_FLOOR_Y - boundsBottom;
+          nextGuides.horizontal = STAGE_FLOOR_Y;
+        }
+        if (nextGuides.vertical !== undefined || nextGuides.horizontal !== undefined) guides = nextGuides;
+      }
+      this.onGuidesChange?.(guides);
+
+      const multi = drag.puppetIds.length > 1;
+      for (const id of drag.puppetIds) {
+        const puppet = store.project.puppets.find((p) => p.id === id);
+        const pose = puppet ? this.currentPose(puppet) : null;
+        const startRoot = drag.startRoots[id];
+        if (!puppet || !pose || !startRoot) continue;
+        const nextPose = clonePose(pose);
+        nextPose.root.x = roundTo(clamp(startRoot.x + dx, 20, 940), 1);
+        nextPose.root.y = roundTo(clamp(startRoot.y + dy, 20, 520), 1);
+        if (nextPose.root.x === pose.root.x && nextPose.root.y === pose.root.y) continue;
+        store.applyLivePose(id, nextPose, {
+          label: multi ? "인형 함께 이동" : `${puppet.name} 위치 이동`,
+          reason: "pose",
+        });
+      }
+      return;
+    }
+
+    if (drag.kind === "prop") {
+      const dx = point.x - drag.startPointer.x;
+      const dy = point.y - drag.startPointer.y;
+      if (!drag.moved && Math.hypot(dx, dy) > 2) drag.moved = true;
+      if (!drag.moved) return;
+      store.updateProp(
+        drag.propId,
+        { x: roundTo(clamp(drag.startX + dx, 0, STAGE_W), 1), y: roundTo(clamp(drag.startY + dy, 0, STAGE_H), 1) },
+        `${drag.propLabel} 소품 이동`,
+      );
+      return;
+    }
+
+    // prop-resize
+    const dist = Math.hypot(point.x - drag.anchor.x, point.y - drag.anchor.y);
+    const nextScale = roundTo(clamp(drag.startScale * (dist / drag.startDistance), 0.2, 3), 3);
+    if (nextScale === drag.lastScale) return;
+    drag.lastScale = nextScale;
+    store.updateProp(drag.propId, { scale: nextScale }, `${drag.propLabel} 소품 크기 변경`);
   };
 
-  private onPointerUp = (event: PointerEvent): void => {
+  private finishDrag(event: PointerEvent, commit: boolean): void {
     const drag = this.drag;
     if (!drag || drag.pointerId !== event.pointerId) return;
     this.drag = null;
     try {
-      if (this.canvas.hasPointerCapture(event.pointerId)) {
-        this.canvas.releasePointerCapture(event.pointerId);
-      }
+      if (this.canvas.hasPointerCapture(event.pointerId)) this.canvas.releasePointerCapture(event.pointerId);
     } catch {
-      // 캡처가 이미 해제된 경우 무시
+      // 이미 해제됨
     }
-    this.store.endTransaction();
+    this.onGuidesChange?.(null);
+    if (commit) {
+      this.store.endTransaction();
+    } else {
+      // 취소 시에도 현재까지의 이동은 되돌릴 수 있게 트랜잭션을 닫는다.
+      this.store.endTransaction();
+    }
+
+    if (!commit) return;
     if (drag.kind === "joint") {
       const unsaved = this.store.hasUnsavedPose(drag.puppetId);
       this.announce(
         `${drag.partName} 관절 ${Math.round(drag.lastAngle)}도로 조정했어요.${unsaved ? " K를 눌러 키프레임으로 저장하세요." : ""}`,
       );
-    } else if (drag.moved) {
-      const pose = this.store.livePoses[drag.puppetId];
-      if (pose) {
-        this.announce(`${drag.puppetName} 위치 ${Math.round(pose.root.x)}, ${Math.round(pose.root.y)}`);
+    } else if (drag.kind === "puppet") {
+      if (!drag.moved) return;
+      if (drag.puppetIds.length > 1) {
+        this.announce(`${drag.puppetIds.length}개 인형을 함께 옮겼어요.`);
+      } else {
+        const pose = this.store.livePoses[drag.primaryId];
+        const puppet = this.store.project.puppets.find((p) => p.id === drag.primaryId);
+        if (pose) {
+          this.announce(`${puppet?.name ?? "인형"} 위치 ${Math.round(pose.root.x)}, ${Math.round(pose.root.y)}`);
+        }
       }
+    } else if (drag.kind === "prop") {
+      if (!drag.moved) return;
+      const prop = this.store.project.props.find((p) => p.id === drag.propId);
+      if (prop) this.announce(`${drag.propLabel} 소품 위치 ${Math.round(prop.x)}, ${Math.round(prop.y)}`);
+    } else {
+      this.announce(`${drag.propLabel} 소품 크기 ${Math.round(drag.lastScale * 100)}%`);
     }
+  }
+
+  private onPointerUp = (event: PointerEvent): void => {
+    this.finishDrag(event, true);
   };
 
-  /** 캔버스에 포커스가 있을 때 ←/→로 선택 파츠를 1°(Shift 5°) 회전 */
+  private onPointerCancel = (event: PointerEvent): void => {
+    this.finishDrag(event, false);
+  };
+
+  /** 캔버스 포커스: ←/→ 선택 파츠 1°(Shift 5°) 회전, 선택 소품은 방향키 1px(Shift 10px) 이동 */
   private onKeyDown = (event: KeyboardEvent): void => {
-    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     const store = this.store;
-    if (store.playing || !store.selectedPuppetId || !store.selectedPartId) return;
+    if (store.playing) return;
+
+    if (store.selectedPropId && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) {
+      const prop = store.project.props.find((p) => p.id === store.selectedPropId);
+      if (!prop) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const step = event.shiftKey ? 10 : 1;
+      const dx = event.key === "ArrowLeft" ? -step : event.key === "ArrowRight" ? step : 0;
+      const dy = event.key === "ArrowUp" ? -step : event.key === "ArrowDown" ? step : 0;
+      store.beginTransaction();
+      store.updateProp(prop.id, { x: prop.x + dx, y: prop.y + dy }, `${PROP_LABELS[prop.kind]} 소품 이동`);
+      store.endTransaction();
+      const next = store.project.props.find((p) => p.id === prop.id);
+      if (next) this.announce(`${PROP_LABELS[prop.kind]} 소품 위치 ${Math.round(next.x)}, ${Math.round(next.y)}`);
+      return;
+    }
+
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    if (!store.selectedPuppetId || !store.selectedPartId) return;
     const puppet = store.project.puppets.find((p) => p.id === store.selectedPuppetId);
     const part = puppet ? getPart(puppet, store.selectedPartId) : undefined;
     if (!puppet || !part) return;

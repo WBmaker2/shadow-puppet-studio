@@ -16,14 +16,24 @@ import type {
   SubtitleCue,
 } from "../domain/types";
 
-export type TemplateId = "sun-moon" | "simcheong-sea" | "brave-bird";
+export type TemplateId =
+  | "sun-moon"
+  | "simcheong-sea"
+  | "brave-bird"
+  | "cat-lantern"
+  | "star-dragon"
+  | "autumn-picnic";
 
 export type TemplateDef = {
   id: TemplateId;
   title: string;
   tagline: string;
+  /** 홈 대표 템플릿에 노출할 주제 라벨 */
+  theme: string;
   durationSec: number;
   previewTimeSec: number;
+  /** 홈 첫 화면에 대표로 보여 줄지 (나머지는 템플릿 갤러리에서) */
+  featured: boolean;
   create: () => Project;
 };
 
@@ -385,32 +395,367 @@ function createBraveBird(): Project {
   });
 }
 
+/* ──────────────────────────── 4. 고양이와 등불 (겨울·새해) ──────────────────────────── */
+
+function createCatLantern(): Project {
+  const cat = stagePuppet("cat", "호기심 고양이", { x: 250, y: 382, scale: 1.15, flipX: false });
+  const keeper = stagePuppet("soldier", "등불 지기", { x: 650, y: 312, scale: 0.95, flipX: true });
+  // 등불 지기는 검 대신 등불을 든 모습으로 검 파츠를 숨긴다.
+  keeper.parts = keeper.parts.filter((part) => part.id !== "soldier-sword" && part.id !== "soldier-shield");
+
+  const catTrack = track(cat, [
+    keyframe(cat, 0, "easeInOut", {}),
+    keyframe(cat, 2.2, "easeInOut", {
+      angles: { "cat-ear-l": -24, "cat-ear-r": 24, "cat-tail": 18, "cat-head": -4 },
+    }),
+    keyframe(cat, 4.8, "easeInOut", {
+      root: { x: 360, y: 378 },
+      angles: {
+        "cat-leg-l": -20,
+        "cat-leg-r": 20,
+        "cat-arm-l": 58,
+        "cat-arm-r": -58,
+        "cat-ear-l": -14,
+        "cat-ear-r": 14,
+        "cat-tail": 14,
+      },
+    }),
+    keyframe(cat, 7.4, "easeInOut", {
+      root: { x: 485, y: 352 },
+      angles: {
+        "cat-arm-r": -112,
+        "cat-arm-l": 40,
+        "cat-ear-l": -8,
+        "cat-ear-r": 10,
+        "cat-tail": 24,
+        "cat-leg-l": 0,
+        "cat-leg-r": 0,
+      },
+    }),
+    keyframe(cat, 10.8, "easeInOut", {
+      root: { x: 500, y: 382 },
+      angles: { "cat-arm-r": -30, "cat-arm-l": 40, "cat-ear-l": 6, "cat-ear-r": -4, "cat-tail": 16 },
+    }),
+    keyframe(cat, 13.2, "easeInOut", {
+      root: { x: 500, y: 382 },
+      angles: { "cat-arm-r": -24, "cat-arm-l": 38, "cat-ear-l": 0, "cat-ear-r": 0, "cat-tail": -10 },
+    }),
+  ]);
+
+  const keeperTrack = track(keeper, [
+    keyframe(keeper, 0, "easeInOut", {}),
+    keyframe(keeper, 3.0, "easeInOut", {
+      angles: { "soldier-arm-l-upper": 122, "soldier-arm-l-lower": -16, "soldier-arm-r-upper": -24 },
+    }),
+    keyframe(keeper, 7.0, "easeInOut", {
+      root: { x: 642, y: 310 },
+      angles: { "soldier-arm-l-upper": 78, "soldier-arm-l-lower": -34, "soldier-arm-r-upper": -30 },
+    }),
+    keyframe(keeper, 12.6, "easeInOut", {
+      root: { x: 650, y: 312 },
+      angles: { "soldier-arm-l-upper": 32, "soldier-arm-l-lower": -32, "soldier-arm-r-upper": -22 },
+    }),
+  ]);
+
+  return makeProject({
+    title: "고양이와 등불",
+    durationSec: 15,
+    background: "moon",
+    props: [
+      ["cloud", 220, 132, 0.72, true, 1],
+      ["moon", 800, 112, 0.82, false, 1],
+      ["mountain", 150, 486, 1.0, false, 2],
+      ["mountain", 840, 488, 0.9, true, 2],
+      ["house", 720, 456, 1.18, false, 3],
+      ["tree", 350, 470, 0.74, false, 3],
+      ["grass", 140, 494, 0.85, false, 4],
+      ["grass", 560, 494, 0.8, true, 4],
+    ],
+    puppets: [cat, keeper],
+    tracks: [catTrack, keeperTrack],
+    subtitles: [
+      subtitle(0.5, 3.2, "눈처럼 하얀 달이 설날 밤 하늘에 떠올랐어요.", "나레이션"),
+      subtitle(3.7, 6.6, "야옹! 저 집 앞에 반짝이는 게 있어요!", "고양이"),
+      subtitle(7.0, 10.2, "등불 지기가 활짝 웃으며 길을 밝혀 주었어요.", "나레이션"),
+      subtitle(11.0, 14.2, "고양이는 따뜻한 등불 아래에서 새해를 맞았답니다.", "나레이션", "top"),
+    ],
+    effects: effects([
+      ["bell", 0.8],
+      ["wind", 4.0],
+      ["bird", 7.4],
+      ["bell", 11.0],
+      ["drum", 12.8],
+    ]),
+  });
+}
+
+/* ──────────────────────────── 5. 별을 지키는 용 ──────────────────────────── */
+
+function createStarDragon(): Project {
+  const dragon = stagePuppet("dragon", "아기 용", { x: 300, y: 356, scale: 1.15, flipX: false });
+  const soldier = stagePuppet("soldier", "별지기 병사", { x: 665, y: 312, scale: 0.95, flipX: true });
+
+  const dragonTrack = track(dragon, [
+    keyframe(dragon, 0, "easeInOut", {}),
+    keyframe(dragon, 2.4, "easeInOut", {
+      root: { x: 350, y: 332 },
+      angles: {
+        "dragon-wing-front": -68,
+        "dragon-wing-back": -36,
+        "dragon-tail": 24,
+        "dragon-neck": -4,
+      },
+    }),
+    keyframe(dragon, 5.0, "easeInOut", {
+      root: { x: 438, y: 288 },
+      angles: {
+        "dragon-wing-front": -104,
+        "dragon-wing-back": -58,
+        "dragon-tail": 8,
+        "dragon-body": -6,
+        "dragon-neck": -2,
+      },
+    }),
+    keyframe(dragon, 7.8, "easeInOut", {
+      root: { x: 516, y: 262 },
+      angles: {
+        "dragon-wing-front": -48,
+        "dragon-wing-back": -22,
+        "dragon-tail": -12,
+        "dragon-body": 2,
+        "dragon-neck": 4,
+      },
+    }),
+    keyframe(dragon, 10.6, "easeInOut", {
+      root: { x: 600, y: 236 },
+      angles: {
+        "dragon-wing-front": -110,
+        "dragon-wing-back": -62,
+        "dragon-tail": 20,
+        "dragon-body": -4,
+        "dragon-neck": -6,
+      },
+    }),
+    keyframe(dragon, 13.4, "easeInOut", {
+      root: { x: 642, y: 246 },
+      angles: {
+        "dragon-wing-front": -58,
+        "dragon-wing-back": -30,
+        "dragon-tail": 16,
+        "dragon-body": 0,
+        "dragon-neck": 0,
+      },
+    }),
+  ]);
+
+  const soldierTrack = track(soldier, [
+    keyframe(soldier, 0, "easeInOut", {}),
+    keyframe(soldier, 3.4, "easeInOut", {
+      root: { x: 658, y: 308 },
+      angles: {
+        "soldier-arm-r-upper": -138,
+        "soldier-arm-r-lower": 24,
+        "soldier-arm-l-upper": 26,
+      },
+    }),
+    keyframe(soldier, 6.2, "easeInOut", {
+      root: { x: 650, y: 312 },
+      angles: {
+        "soldier-arm-r-upper": -74,
+        "soldier-arm-r-lower": 78,
+        "soldier-arm-l-upper": 58,
+      },
+    }),
+    keyframe(soldier, 10.0, "easeInOut", {
+      root: { x: 658, y: 308 },
+      angles: {
+        "soldier-arm-r-upper": -128,
+        "soldier-arm-r-lower": 24,
+        "soldier-arm-l-upper": 32,
+      },
+    }),
+    keyframe(soldier, 13.4, "easeInOut", {
+      root: { x: 665, y: 312 },
+      angles: {
+        "soldier-arm-r-upper": -22,
+        "soldier-arm-r-lower": 92,
+        "soldier-arm-l-upper": 18,
+      },
+    }),
+  ]);
+
+  return makeProject({
+    title: "별을 지키는 용",
+    durationSec: 15,
+    background: "moon",
+    props: [
+      ["cloud", 180, 132, 0.75, false, 1],
+      ["cloud", 590, 190, 0.46, true, 1],
+      ["moon", 808, 114, 0.88, false, 1],
+      ["mountain", 170, 488, 1.12, false, 2],
+      ["mountain", 820, 488, 1.0, true, 2],
+      ["tree", 110, 472, 0.7, false, 3],
+      ["grass", 250, 494, 0.85, false, 4],
+      ["grass", 880, 494, 0.8, true, 4],
+    ],
+    puppets: [dragon, soldier],
+    tracks: [dragonTrack, soldierTrack],
+    subtitles: [
+      subtitle(0.5, 3.2, "밤하늘이 흔들리자 아기 용이 고개를 들었어요.", "나레이션"),
+      subtitle(3.8, 6.8, "걱정 마세요! 내가 별을 꼭 지켜 줄게요.", "아기 용"),
+      subtitle(7.3, 10.4, "병사는 검을 높이 들고 용과 함께 별을 지켰어요.", "나레이션"),
+      subtitle(11.0, 14.3, "별들이 다시 반짝이자 모두 환하게 웃었답니다.", "나레이션", "top"),
+    ],
+    effects: effects([
+      ["wind", 0.4],
+      ["bell", 3.5],
+      ["drum", 6.5],
+      ["bird", 10.8],
+      ["bell", 13.4],
+    ]),
+  });
+}
+
+/* ──────────────────────────── 6. 가을 소풍 ──────────────────────────── */
+
+function createAutumnPicnic(): Project {
+  const princess = stagePuppet("princess", "가을 공주", { x: 350, y: 372, scale: 1.05, flipX: false });
+  const cat = stagePuppet("cat", "도시락 고양이", { x: 575, y: 380, scale: 1.05, flipX: true });
+
+  const princessTrack = track(princess, [
+    keyframe(princess, 0, "easeInOut", {}),
+    keyframe(princess, 2.4, "easeInOut", {
+      angles: { "princess-arm-l": 118, "princess-arm-r": -40, "princess-head": 5 },
+    }),
+    keyframe(princess, 5.0, "easeInOut", {
+      root: { x: 360, y: 372 },
+      angles: { "princess-arm-l": 62, "princess-arm-r": -112, "princess-head": -3 },
+    }),
+    keyframe(princess, 8.2, "easeInOut", {
+      root: { x: 366, y: 370 },
+      angles: { "princess-arm-l": 72, "princess-arm-r": -64, "princess-head": 4 },
+    }),
+    keyframe(princess, 11.6, "easeInOut", {
+      root: { x: 366, y: 372 },
+      angles: { "princess-arm-l": 40, "princess-arm-r": -34, "princess-head": 0 },
+    }),
+  ]);
+
+  const catTrack = track(cat, [
+    keyframe(cat, 0, "easeInOut", {}),
+    keyframe(cat, 2.0, "easeInOut", {
+      angles: { "cat-ear-l": -22, "cat-ear-r": 22, "cat-tail": -12 },
+    }),
+    keyframe(cat, 4.6, "easeInOut", {
+      root: { x: 520, y: 382 },
+      angles: { "cat-arm-r": -66, "cat-arm-l": 42, "cat-ear-l": -10, "cat-ear-r": 12, "cat-tail": 18 },
+    }),
+    keyframe(cat, 7.6, "easeInOut", {
+      root: { x: 500, y: 382 },
+      angles: { "cat-arm-r": -28, "cat-arm-l": 36, "cat-ear-l": 4, "cat-ear-r": -2, "cat-tail": -8 },
+    }),
+    keyframe(cat, 10.8, "easeInOut", {
+      root: { x: 506, y: 382 },
+      angles: { "cat-arm-r": -36, "cat-arm-l": 22, "cat-ear-l": -12, "cat-ear-r": 14, "cat-tail": 22 },
+    }),
+  ]);
+
+  return makeProject({
+    title: "가을 소풍",
+    durationSec: 15,
+    background: "sunset",
+    props: [
+      ["sun", 230, 124, 0.92, false, 1],
+      ["cloud", 610, 128, 0.78, true, 1],
+      ["cloud", 420, 196, 0.48, false, 1],
+      ["mountain", 180, 488, 1.05, false, 2],
+      ["mountain", 820, 488, 0.95, true, 2],
+      ["tree", 760, 474, 0.95, false, 3],
+      ["grass", 150, 494, 0.88, false, 4],
+      ["grass", 610, 494, 0.8, true, 4],
+      ["grass", 880, 494, 0.75, false, 4],
+    ],
+    puppets: [princess, cat],
+    tracks: [princessTrack, catTrack],
+    subtitles: [
+      subtitle(0.5, 3.0, "가을 햇살이 언덕 위를 포근하게 감쌌어요.", "나레이션"),
+      subtitle(3.5, 6.2, "도시락을 같이 먹자, 고양아!", "공주"),
+      subtitle(6.8, 9.8, "야옹! 고양이는 신나서 꼬리를 흔들었어요.", "고양이"),
+      subtitle(10.5, 14.2, "노을이 질 때까지 둘은 이야기꽃을 피웠답니다.", "나레이션", "top"),
+    ],
+    effects: effects([
+      ["bird", 0.5],
+      ["wind", 4.2],
+      ["bell", 8.4],
+      ["drum", 11.0],
+    ]),
+  });
+}
+
 export const TEMPLATE_DEFS: TemplateDef[] = [
   {
     id: "sun-moon",
     title: "해와 달",
     tagline: "해가 지고 달이 뜨는 밤, 아기 토끼가 달님에게 인사해요.",
+    theme: "노을 · 우정",
     durationSec: 15,
     previewTimeSec: 7.8,
+    featured: true,
     create: createSunMoon,
   },
   {
     id: "simcheong-sea",
     title: "심청의 바다",
     tagline: "달빛 바다에 배를 띄우고 빛을 찾아 떠나는 심청의 항해.",
+    theme: "달빛 · 용기",
     durationSec: 20,
     previewTimeSec: 9.4,
+    featured: true,
     create: createSimcheongSea,
   },
   {
     id: "brave-bird",
     title: "용감한 작은 새",
     tagline: "바람을 이겨 내고 햇살 속으로 날아오르는 작은 새의 하루.",
+    theme: "햇살 · 도전",
     durationSec: 15,
     previewTimeSec: 10.6,
+    featured: true,
     create: createBraveBird,
   },
+  {
+    id: "cat-lantern",
+    title: "고양이와 등불",
+    tagline: "설날 밤, 호기심 많은 고양이가 등불 지기를 만나 새해를 맞아요.",
+    theme: "겨울 · 새해",
+    durationSec: 15,
+    previewTimeSec: 7.4,
+    featured: false,
+    create: createCatLantern,
+  },
+  {
+    id: "star-dragon",
+    title: "별을 지키는 용",
+    tagline: "별이 흔들리는 밤, 아기 용과 병사가 함께 하늘을 지켜요.",
+    theme: "별빛 · 용기",
+    durationSec: 15,
+    previewTimeSec: 10.4,
+    featured: false,
+    create: createStarDragon,
+  },
+  {
+    id: "autumn-picnic",
+    title: "가을 소풍",
+    tagline: "노을 진 언덕에서 공주와 고양이가 도시락을 나눠 먹어요.",
+    theme: "가을 · 우정",
+    durationSec: 15,
+    previewTimeSec: 8.2,
+    featured: false,
+    create: createAutumnPicnic,
+  },
 ];
+
+export const FEATURED_TEMPLATES: TemplateDef[] = TEMPLATE_DEFS.filter((t) => t.featured);
 
 /** 템플릿을 새 프로젝트로 만든다. (id·시각은 매번 새로 발급) */
 export function createTemplateProject(id: TemplateId): Project {

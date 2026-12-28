@@ -183,6 +183,45 @@ export async function deleteProject(id: string): Promise<void> {
   }
 }
 
+/** 전체 백업 복원(덮어쓰기)용: 모든 공연을 한 트랜잭션에서 교체한다. */
+export async function replaceAllProjects(projects: Project[]): Promise<void> {
+  if (projects.length > MAX_PROJECTS) throw new ProjectLimitError();
+  try {
+    const db = await openDb();
+    const tx = db.transaction(STORE, "readwrite");
+    const store = tx.objectStore(STORE);
+    const done = transactionDone(tx);
+    done.catch(() => undefined);
+    store.clear();
+    for (const project of projects) store.put(project);
+    await done;
+  } catch (error) {
+    if (error instanceof ProjectLimitError) throw error;
+    throw mapStorageError(error);
+  }
+}
+
+export type StorageEstimate = {
+  usageBytes: number | null;
+  quotaBytes: number | null;
+};
+
+/** 브라우저가 알려 주는 이 사이트의 저장 공간 사용량 (지원하지 않으면 null) */
+export async function getStorageEstimate(): Promise<StorageEstimate> {
+  try {
+    if (typeof navigator !== "undefined" && navigator.storage?.estimate) {
+      const estimate = await navigator.storage.estimate();
+      return {
+        usageBytes: typeof estimate.usage === "number" ? estimate.usage : null,
+        quotaBytes: typeof estimate.quota === "number" ? estimate.quota : null,
+      };
+    }
+  } catch {
+    // 추정치를 못 구해도 저장 기능에는 영향이 없다.
+  }
+  return { usageBytes: null, quotaBytes: null };
+}
+
 /** 테스트·복구용 연결 초기화 */
 export function resetDbConnectionForTests(): void {
   dbPromise = null;

@@ -32,7 +32,15 @@ const BOX_GAP = 6;
 const BOTTOM_MARGIN = 20;
 const MAX_BOX_WIDTH = 884;
 
+type CachedBoxMetrics = Omit<BoxLayout, "cue">;
+const layoutCache = new Map<string, CachedBoxMetrics>();
+
 function fitCueBox(ctx: CanvasRenderingContext2D, cue: SubtitleCue, style: SubtitleStyle): BoxLayout {
+  // 자막 줄바꿈·글자 크기 계산은 measureText 비용이 크므로 (스타일·id·텍스트·화자)별로 캐시한다.
+  const cacheKey = `${style}|${cue.id}|${cue.text}|${cue.speaker ?? ""}`;
+  const cached = layoutCache.get(cacheKey);
+  if (cached) return { cue, ...cached };
+
   const baseSize = style === "large" ? 36 : 26;
   const candidates = Array.from(new Set([baseSize, baseSize - 4, baseSize - 8, 26, 24, 22]))
     .filter((size) => size >= 22)
@@ -78,8 +86,7 @@ function fitCueBox(ctx: CanvasRenderingContext2D, cue: SubtitleCue, style: Subti
   const width = Math.min(MAX_BOX_WIDTH, Math.max(110, Math.max(textWidth, speakerWidth) + PAD_X * 2));
   const speakerBlock = cue.speaker ? speakerSize + 4 : 0;
   const height = PAD_Y * 2 + speakerBlock + lines.length * lineHeight;
-  return {
-    cue,
+  const metrics: CachedBoxMetrics = {
     lines,
     fontSize,
     lineHeight,
@@ -89,6 +96,12 @@ function fitCueBox(ctx: CanvasRenderingContext2D, cue: SubtitleCue, style: Subti
     padX: PAD_X,
     padY: PAD_Y,
   };
+  layoutCache.set(cacheKey, metrics);
+  if (layoutCache.size > 120) {
+    const oldest = layoutCache.keys().next().value;
+    if (oldest !== undefined) layoutCache.delete(oldest);
+  }
+  return { cue, ...metrics };
 }
 
 function drawBox(ctx: CanvasRenderingContext2D, layout: BoxLayout, x: number, y: number, bgOpacity: number): void {

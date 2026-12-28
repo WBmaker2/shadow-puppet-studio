@@ -1,4 +1,9 @@
-import type { Settings } from "../domain/types";
+import {
+  RECORDING_QUALITY_LABELS,
+  type PlaybackRate,
+  type RecordingQuality,
+  type Settings,
+} from "../domain/types";
 import { h } from "./dom";
 import { openDialog } from "./dialogs";
 
@@ -45,6 +50,48 @@ export function openSettingsDialog(opts: SettingsDialogOptions): void {
     },
   });
 
+  const qualitySelect = h(
+    "select",
+    {
+      id: "settings-recording-quality",
+      class: "select",
+      onchange: (event: Event) => {
+        const value = (event.target as HTMLSelectElement).value as RecordingQuality;
+        opts.onChange({ recordingQuality: value === "standard" ? "standard" : "high" });
+      },
+    },
+    ...(["high", "standard"] as RecordingQuality[]).map((quality) =>
+      h(
+        "option",
+        { value: quality, selected: opts.settings.recordingQuality === quality },
+        RECORDING_QUALITY_LABELS[quality],
+      ),
+    ),
+  );
+
+  const rateSelect = h(
+    "select",
+    {
+      id: "settings-playback-rate",
+      class: "select",
+      onchange: (event: Event) => {
+        const value = (event.target as HTMLSelectElement).value;
+        opts.onChange({ playbackRate: (value === "0.5" ? 0.5 : 1) as PlaybackRate });
+      },
+    },
+    h("option", { value: "1", selected: opts.settings.playbackRate === 1 }, "1× (기본)"),
+    h("option", { value: "0.5", selected: opts.settings.playbackRate === 0.5 }, "0.5× (천천히 확인)"),
+  );
+
+  const onionToggle = h("input", {
+    type: "checkbox",
+    id: "settings-onion-skin",
+    checked: opts.settings.showOnionSkin,
+    onchange: (event: Event) => {
+      opts.onChange({ showOnionSkin: (event.target as HTMLInputElement).checked });
+    },
+  });
+
   const content = h(
     "div",
     { class: "settings-form" },
@@ -54,6 +101,33 @@ export function openSettingsDialog(opts: SettingsDialogOptions): void {
       h("label", { class: "field-label", for: "settings-volume" }, "효과음 음량"),
       h("div", { class: "range-row" }, volumeInput, volumeText),
       h("p", { class: "field-hint", id: "settings-volume-hint" }, "공연 재생과 영상 녹화에 함께 적용됩니다. 기본 출력은 60%로 맞춰져 있어요."),
+    ),
+    h(
+      "div",
+      { class: "field-grid two" },
+      h(
+        "div",
+        { class: "field-col" },
+        h("label", { class: "field-label small", for: "settings-recording-quality" }, "기본 녹화 화질"),
+        qualitySelect,
+      ),
+      h(
+        "div",
+        { class: "field-col" },
+        h("label", { class: "field-label small", for: "settings-playback-rate" }, "기본 재생 속도"),
+        rateSelect,
+      ),
+    ),
+    h(
+      "div",
+      { class: "field-group field-check" },
+      onionToggle,
+      h(
+        "div",
+        {},
+        h("label", { class: "field-label inline", for: "settings-onion-skin" }, "온전 스킨 켜기"),
+        h("p", { class: "field-hint" }, "편집 중 선택한 인형의 이전·다음 키프레임 포즈를 반투명 실루엣으로 함께 보여 줘요. 전송 줄의 ‘온전 스킨’ 버튼으로도 켜고 끌 수 있어요."),
+      ),
     ),
     h(
       "div",

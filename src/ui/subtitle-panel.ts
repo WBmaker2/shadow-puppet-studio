@@ -13,7 +13,7 @@ import {
   type SubtitleCue,
   type SubtitleStyle,
 } from "../domain/types";
-import { clear, errorMessage, h, withFocusPreserved } from "./dom";
+import { clear, errorMessage, h, makeSectionsCollapsible, withFocusPreserved } from "./dom";
 import { icon } from "./icons";
 
 export type SubtitlePanelActions = {
@@ -104,6 +104,7 @@ export class SubtitlePanel {
     withFocusPreserved(this.container, () => {
       clear(this.container);
       this.container.appendChild(this.build());
+      makeSectionsCollapsible(this.container);
     });
     this.updateActive(this.store.currentTime);
   }

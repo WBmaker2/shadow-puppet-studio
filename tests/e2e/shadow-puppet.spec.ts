@@ -273,7 +273,8 @@ test.describe("그림자 인형극 스튜디오", () => {
     await expect(page.locator("#editor-banners")).toContainText("포스터 PNG");
   });
 
-  test("MediaRecorder 모킹으로 카운트다운·녹화·다운로드 흐름을 확인한다", async ({ page }, testInfo) => {
+  test("MediaRecorder 모킹으로 카운트다운·녹화·다운로드 흐름을 확인한다", async ({ page, browserName }, testInfo) => {
+    test.skip(browserName !== "chromium", "가짜 MediaRecorder·captureStream 모킹은 Chromium에서만 검증한다.");
     await page.addInitScript(() => {
       class FakeTrack {
         stop() {}
@@ -357,7 +358,8 @@ test.describe("그림자 인형극 스튜디오", () => {
     expect(await page.evaluate(() => typeof MediaRecorder === "function")).toBe(true);
   });
 
-  test("MediaRecorder·captureStream 미지원 브라우저에서는 녹화 버튼을 숨기고 안내한다", async ({ page }) => {
+  test("MediaRecorder·captureStream 미지원 브라우저에서는 녹화 버튼을 숨기고 안내한다", async ({ page, browserName }) => {
+    test.skip(browserName !== "chromium", "녹화 API 모킹은 Chromium에서만 검증한다.");
     await page.addInitScript(() => {
       const w = window as unknown as Record<string, unknown>;
       w.MediaRecorder = undefined;
@@ -369,7 +371,8 @@ test.describe("그림자 인형극 스튜디오", () => {
     await expect(page.locator("#record-unsupported")).toHaveText("영상 저장을 지원하지 않는 브라우저예요");
   });
 
-  test("프로덕션 PWA: 첫 방문 뒤 오프라인 새로고침에서도 편집·재생이 동작하고 외부 요청은 0건이다", async ({ page, context }) => {
+  test("프로덕션 PWA: 첫 방문 뒤 오프라인 새로고침에서도 편집·재생이 동작하고 외부 요청은 0건이다", async ({ page, context, browserName }) => {
+    test.skip(browserName !== "chromium", "프로덕션 서비스 워커 오프라인 검증은 Chromium에서만 수행한다.");
     const externalRequests: string[] = [];
     page.on("request", (request) => {
       const url = request.url();

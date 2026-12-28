@@ -14,10 +14,11 @@ import {
   MAX_PARTS,
   MAX_SAVED_PUPPETS,
   MAX_STAGE_PUPPETS,
+  type Easing,
   type Part,
   type Puppet,
 } from "../domain/types";
-import { clear, errorMessage, h, setCssVar, withFocusPreserved } from "./dom";
+import { clear, errorMessage, h, makeSectionsCollapsible, setCssVar, withFocusPreserved } from "./dom";
 import { icon } from "./icons";
 
 export type PuppetPanelActions = {
@@ -54,7 +55,7 @@ export class PuppetPanel {
   }
 
   private onStoreEvent = (event: EditorEvent): void => {
-    if (event.type === "selection" || event.type === "poses") {
+    if (event.type === "selection" || event.type === "poses" || event.type === "clipboard") {
       this.refresh();
     } else if (event.type === "project") {
       if (
@@ -74,6 +75,7 @@ export class PuppetPanel {
     withFocusPreserved(this.container, () => {
       clear(this.container);
       this.container.appendChild(this.build());
+      makeSectionsCollapsible(this.container);
     });
   }
 
@@ -111,23 +113,45 @@ export class PuppetPanel {
       { class: "puppet-list", "aria-label": "무대에 놓인 인형" },
       ...project.puppets.map((puppet, index) => {
         const selected = puppet.id === store.selectedPuppetId;
+        const inGroup = store.groupPuppetIds.includes(puppet.id);
         const btn = h(
           "button",
           {
             type: "button",
             id: `puppet-pick-${puppet.id}`,
-            class: `puppet-pick${selected ? " is-selected" : ""}`,
+            class: `puppet-pick${selected ? " is-selected" : ""}${inGroup ? " is-group" : ""}`,
             "aria-pressed": selected ? "true" : "false",
             "data-select-puppet": puppet.id,
-            "aria-label": `${index + 1}번 인형 ${puppet.name}${selected ? ", 선택됨" : ""}`,
-            onclick: () => {
-              store.selectPuppet(puppet.id);
-              this.actions.announce(`${puppet.name} 선택`);
+            onclick: (event: MouseEvent) => {
+              if (event.shiftKey && store.selectedPuppetId && puppet.id !== store.selectedPuppetId) {
+                const added = store.toggleGroupPuppet(puppet.id);
+                this.actions.announce(
+                  added ? `${puppet.name}을(를) 함께 선택했어요.` : `${puppet.name}을(를) 함께 선택에서 뺐어요.`,
+                );
+              } else {
+                store.selectPuppet(puppet.id);
+                this.actions.announce(`${puppet.name} 선택`);
+              }
+            },
+            onkeydown: (event: KeyboardEvent) => {
+              if (event.shiftKey && event.key === "Enter" && store.selectedPuppetId && puppet.id !== store.selectedPuppetId) {
+                event.preventDefault();
+                const added = store.toggleGroupPuppet(puppet.id);
+                this.actions.announce(
+                  added ? `${puppet.name}을(를) 함께 선택했어요.` : `${puppet.name}을(를) 함께 선택에서 뺐어요.`,
+                );
+              }
             },
           },
-          h("span", { class: "puppet-index", "aria-hidden": "true" }, String(index + 1)),
+          h("span", { class: "puppet-index" }, String(index + 1)),
           h("span", { class: "puppet-pick-name" }, puppet.name),
-          selected ? icon("check", 16) : null,
+          inGroup ? h("span", { class: "group-tag" }, "함께") : null,
+          selected ? icon("check", 16) : inGroup ? icon("layers", 15) : null,
+          h(
+            "span",
+            { class: "sr-only" },
+            `${selected ? " 선택됨." : inGroup ? " 함께 선택됨." : ""} Shift+Enter로 함께 선택`,
+          ),
         );
         return h("li", {}, btn);
       }),
@@ -394,7 +418,76 @@ export class PuppetPanel {
             h("label", { class: "field-label small", for: "puppet-opacity-range" }, "투명도"),
             h("div", { class: "range-row" }, opacityRange, opacityValue),
           ),
-          h("div", { class: "inline-actions" }, flipBtn),
+          h(
+            "div",
+            { class: "inline-actions" },
+            flipBtn,
+            h(
+              "button",
+              {
+                type: "button",
+                id: "puppet-layer-back",
+                class: "btn btn-ghost btn-sm",
+                "aria-label": `${selectedPuppet.name} 인형을 뒤로 보내기`,
+                onclick: () => {
+                  const moved = store.movePuppetOrder(selectedPuppet.id, -1);
+                  this.actions.announce(
+                    moved ? `${selectedPuppet.name} 인형을 뒤로 보냈어요.` : "이미 가장 뒤에 있어요.",
+                  );
+                },
+              },
+              icon("arrowDown", 15),
+              "뒤로",
+            ),
+            h(
+              "button",
+              {
+                type: "button",
+                id: "puppet-layer-front",
+                class: "btn btn-ghost btn-sm",
+                "aria-label": `${selectedPuppet.name} 인형을 앞으로 가져오기`,
+                onclick: () => {
+                  const moved = store.movePuppetOrder(selectedPuppet.id, 1);
+                  this.actions.announce(
+                    moved ? `${selectedPuppet.name} 인형을 앞으로 가져왔어요.` : "이미 가장 앞에 있어요.",
+                  );
+                },
+              },
+              icon("arrowUp", 15),
+              "앞으로",
+            ),
+          ),
+          h(
+            "p",
+            { class: "panel-note compact layer-note" },
+            "‘뒤로/앞으로’는 인형이 겹칠 때 보이는 순서를 바꿔요. 무대에서 다른 인형을 Shift+클릭하면 함께 선택해 한 번에 옮길 수 있어요.",
+          ),
+          store.groupPuppetIds.length > 0
+            ? h(
+                "div",
+                { class: "group-info", role: "status" },
+                h(
+                  "span",
+                  {},
+                  `함께 선택: ${store.groupPuppetIds
+                    .map((id) => project.puppets.find((p) => p.id === id)?.name)
+                    .filter(Boolean)
+                    .join(", ")}`,
+                ),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "btn btn-ghost btn-xs",
+                    onclick: () => {
+                      store.clearGroupSelection();
+                      this.actions.announce("함께 선택을 해제했어요.");
+                    },
+                  },
+                  "함께 선택 해제",
+                ),
+              )
+            : null,
         ),
       );
 
@@ -412,7 +505,7 @@ export class PuppetPanel {
             class: `part-pick${selected ? " is-selected" : ""}`,
             "aria-pressed": selected ? "true" : "false",
             "data-part-id": part.id,
-            "aria-label": `${part.name}, ${angle}도${selected ? ", 선택됨" : ""}`,
+            "aria-label": `${part.name}${angle}°${selected ? ", 선택됨" : ""}`,
             onclick: () => {
               store.selectPart(part.id);
               this.actions.announce(`${part.name} 파츠 선택, ${angle}도`);
@@ -424,7 +517,7 @@ export class PuppetPanel {
           selected ? icon("check", 15) : null,
         );
         setCssVar(btn, "--depth", String(depth));
-        return h("li", { class: "part-row", role: "none" }, btn);
+        return h("li", { class: "part-row" }, btn);
       });
 
       let partEditor: HTMLElement;
@@ -555,6 +648,23 @@ export class PuppetPanel {
           },
         });
         const isCurrent = Math.abs(store.currentTime - kf.timeSec) <= 0.02;
+        const easingSelect = h(
+          "select",
+          {
+            id: `kf-easing-${kf.id}`,
+            class: "select kf-easing-select",
+            "aria-label": `${kf.timeSec.toFixed(2)}초 키프레임 보간 방식`,
+            onchange: (event: Event) => {
+              const easing = (event.target as HTMLSelectElement).value as Easing;
+              store.setKeyframeEasing(kf.id, easing === "linear" ? "linear" : "easeInOut");
+              this.actions.announce(
+                `${kf.timeSec.toFixed(2)}초 키프레임 보간을 ${easing === "linear" ? "일정하게" : "부드럽게"}(으)로 바꿨어요.`,
+              );
+            },
+          },
+          h("option", { value: "easeInOut", selected: kf.easing === "easeInOut" }, "부드럽게"),
+          h("option", { value: "linear", selected: kf.easing === "linear" }, "일정하게"),
+        );
         return h(
           "li",
           { class: `kf-row${isCurrent ? " is-current" : ""}` },
@@ -564,7 +674,7 @@ export class PuppetPanel {
             h("span", { class: "kf-row-idx", "aria-hidden": "true" }, icon("diamond", 12)),
             timeInput,
             h("span", { class: "kf-row-unit" }, "초"),
-            h("span", { class: "kf-easing-tag" }, kf.easing === "linear" ? "일정하게" : "부드럽게"),
+            easingSelect,
           ),
           h(
             "div",
@@ -587,6 +697,24 @@ export class PuppetPanel {
               "button",
               {
                 type: "button",
+                class: "icon-btn small",
+                "aria-label": `${kf.timeSec.toFixed(2)}초 키프레임을 현재 시각에 복제`,
+                title: "현재 시각에 복제",
+                onclick: () => {
+                  try {
+                    const target = store.duplicateKeyframeToCurrent(kf.id);
+                    this.actions.announce(`${target.toFixed(2)}초에 키프레임을 복제했어요.`);
+                  } catch (error) {
+                    this.actions.onError(errorMessage(error));
+                  }
+                },
+              },
+              icon("copy", 15),
+            ),
+            h(
+              "button",
+              {
+                type: "button",
                 class: "icon-btn small danger-icon",
                 "aria-label": `${kf.timeSec.toFixed(2)}초 키프레임 삭제`,
                 title: "키프레임 삭제",
@@ -602,6 +730,7 @@ export class PuppetPanel {
         );
       });
 
+      const clipboardAvailable = store.poseClipboard !== null;
       selectedSections.push(
         h(
           "section",
@@ -611,6 +740,57 @@ export class PuppetPanel {
             { class: "panel-section-head" },
             h("h3", { id: "panel-kf-title" }, `${selectedPuppet.name} 키프레임`),
             h("span", { class: "count-badge" }, `${keyframes.length} / ${MAX_KEYFRAMES}`),
+          ),
+          h(
+            "div",
+            { class: "pose-clipboard-actions", role: "group", "aria-label": "포즈 복사와 붙여넣기" },
+            h(
+              "button",
+              {
+                type: "button",
+                id: "btn-pose-copy",
+                class: "btn btn-ghost btn-xs",
+                title: "현재 포즈 복사 (C)",
+                onclick: () => {
+                  if (store.copySelectedPose()) {
+                    this.actions.announce(`${selectedPuppet.name}의 현재 포즈를 복사했어요. C·V로 다른 인형이나 시각에 붙여넣을 수 있어요.`);
+                  }
+                },
+              },
+              icon("copy", 14),
+              "포즈 복사",
+              h("kbd", { class: "kbd", "aria-hidden": "true" }, "C"),
+            ),
+            h(
+              "button",
+              {
+                type: "button",
+                id: "btn-pose-paste",
+                class: `btn btn-ghost btn-xs${clipboardAvailable ? "" : " is-muted"}`,
+                "aria-disabled": clipboardAvailable ? "false" : "true",
+                title: "복사한 포즈 붙여넣기 (V)",
+                onclick: () => {
+                  if (!store.poseClipboard) {
+                    this.actions.announce("복사한 포즈가 없어요. 먼저 C를 눌러 포즈를 복사해 주세요.");
+                    return;
+                  }
+                  if (store.pastePoseToSelected()) {
+                    const unsaved = store.hasUnsavedPose(selectedPuppet.id);
+                    this.actions.announce(`복사한 포즈를 붙여넣었어요.${unsaved ? " K를 눌러 키프레임으로 저장하세요." : ""}`);
+                  }
+                },
+              },
+              icon("note", 14),
+              "포즈 붙여넣기",
+              h("kbd", { class: "kbd", "aria-hidden": "true" }, "V"),
+            ),
+          ),
+          h(
+            "p",
+            { class: "panel-note compact" },
+            clipboardAvailable
+              ? "복사한 포즈가 있어요. V를 누르거나 ‘포즈 붙여넣기’로 선택한 인형에 적용할 수 있어요."
+              : "C로 현재 포즈를 복사해 다른 인형이나 다른 시각에 붙여넣을 수 있어요.",
           ),
           keyframes.length === 0
             ? h(
@@ -622,7 +802,7 @@ export class PuppetPanel {
           h(
             "p",
             { class: "panel-note compact" },
-            "시각을 숫자로 고치면 키프레임이 바로 옮겨져요. 현재 시각에 키프레임이 있으면 K가 ‘덮어쓰기’로 바뀝니다.",
+            "시각을 숫자로 고치면 키프레임이 바로 옮겨져요. 각 키프레임의 보간 방식을 바꾸거나, 현재 시각에 복제할 수 있어요. 현재 시각에 키프레임이 있으면 K가 ‘덮어쓰기’로 바뀝니다.",
           ),
         ),
       );
