@@ -39,11 +39,14 @@ self.addEventListener("fetch", (event) => {
   event.respondWith(
     (async () => {
       const cache = await caches.open(CACHE_NAME);
-      const cached = await cache.match(request, { ignoreSearch: true });
+      // Vary 헤더(예: Origin)가 요청마다 달라도 미리 캐시한 응답을 찾도록 ignoreVary를 쓴다.
+      // 검색어가 붙은 요청도 같은 파일로 응답하도록 ignoreSearch도 함께 쓴다.
+      const matchOptions = { ignoreSearch: true, ignoreVary: true };
+      const cached = await cache.match(request, matchOptions);
       if (cached) return cached;
 
       if (request.mode === "navigate") {
-        const index = (await cache.match("./index.html")) || (await cache.match("./"));
+        const index = (await cache.match("./index.html", matchOptions)) || (await cache.match("./", matchOptions));
         if (index) return index;
       }
 
@@ -55,7 +58,7 @@ self.addEventListener("fetch", (event) => {
         return response;
       } catch (error) {
         if (request.mode === "navigate") {
-          const index = (await cache.match("./index.html")) || (await cache.match("./"));
+          const index = (await cache.match("./index.html", matchOptions)) || (await cache.match("./", matchOptions));
           if (index) return index;
         }
         throw error;

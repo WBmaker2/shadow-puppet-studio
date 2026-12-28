@@ -18,6 +18,12 @@ async function expectNoSeriousViolations(page: Page, label: string): Promise<voi
 }
 
 test.describe("접근성 검사 (axe)", () => {
+  // 모달이 열리는 0.18초 동안의 반투명 입장 애니메이션은 axe가 배경과 섞인 색으로 계산해
+  // 일시적인 대비 위반으로 잡는다. 모션 최소화 설정으로 입장 애니메이션을 끄고 최종 색을 검사한다.
+  test.beforeEach(async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+  });
+
   test("홈·첫 방문 안내·템플릿 갤러리·수업 가이드", async ({ page }) => {
     await page.goto("/");
     await expect(page.locator(".home-shell")).toBeVisible();

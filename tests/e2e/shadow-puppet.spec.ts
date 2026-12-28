@@ -96,8 +96,8 @@ test.describe("그림자 인형극 스튜디오", () => {
     const labelAtOne = await canvas.getAttribute("aria-label");
 
     await setScrubber(page, 0.5);
-    const labelAtHalf = await canvas.getAttribute("aria-label");
-    expect(labelAtHalf).not.toBe(labelAtOne);
+    // 무대 설명은 다음 프레임에 갱신되므로 바뀔 때까지 기다린다. (WebKit은 즉시 읽으면 이전 값이 남는다)
+    await expect.poll(() => canvas.getAttribute("aria-label")).not.toBe(labelAtOne);
     await expect(page.locator(".kf-row")).toHaveCount(2);
   });
 
@@ -159,7 +159,7 @@ test.describe("그림자 인형극 스튜디오", () => {
     await expect(page.locator(".cue-item")).toHaveClass(/is-active/);
     await expect(page.locator("#btn-play-big")).toHaveAttribute("aria-label", "공연 일시정지");
     await page.keyboard.press("Space");
-    await expect(page.locator("#btn-play-big")).toHaveAttribute("aria-label", /계속 재생/);
+    await expect(page.locator("#btn-play-big")).toHaveAttribute("aria-label", /이어서 공연 재생/);
 
     // 끝부분으로 이동해 재생하면 자동 종료되고, ‘처음으로’가 0초로 되돌린다.
     await setScrubber(page, 14.4);
@@ -340,7 +340,7 @@ test.describe("그림자 인형극 스튜디오", () => {
     // 카운트다운 동안에는 시작 버튼이 숨고 취소 버튼이 보인다.
     await expect(page.locator("#record-countdown")).toBeVisible();
     await expect(page.locator("#record-cancel-countdown")).toBeVisible();
-    await expect(page.locator("#record-options")).toBeDisabled();
+    await expect(page.locator("#record-options")).toHaveAttribute("disabled", "");
 
     // 녹화 중 상태
     await expect(page.locator("#record-stop")).toBeVisible({ timeout: 6_000 });
@@ -351,7 +351,7 @@ test.describe("그림자 인형극 스튜디오", () => {
     expect(download.suggestedFilename()).toMatch(/^shadow-puppet_\d{8}\.webm$/);
     await download.saveAs(testInfo.outputPath("mocked.webm"));
     await expect(page.locator("#record-result")).toContainText("녹화 완료");
-    await expect(page.locator("#record-options")).toBeEnabled();
+    await expect(page.locator("#record-options")).not.toHaveAttribute("disabled", "");
     await page.locator("#record-close").click();
     await expect(page.locator("dialog[open]")).toHaveCount(0);
     // 외부 스크립트 모킹이 실제 MediaRecorder를 쓰지 않았음을 확인

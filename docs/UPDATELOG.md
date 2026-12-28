@@ -18,6 +18,7 @@
   - 초기 로딩 gzip 170KB 이하와 외부 주소 0건을 확인하는 `npm run check:budget`을 추가했습니다(현재 약 122.0KB).
   - E2E 명세에 2차 개선 기능·가짜 마이크 녹화·axe 접근성 검사를 더하고, Chromium·Firefox·WebKit 세 브라우저에서 도는 매트릭스로 바꿨습니다. 배포 워크플로는 단위 테스트·빌드·용량 검사 → 3개 브라우저 E2E → 배포 순서가 되었고, Lighthouse 검사(접근성 0.9 이상)를 함께 기록합니다.
 - 실제 브라우저에서 새 기능 전체(녹화 30fps·공유 왕복·백업 복원·튜토리얼·상영 모드·320px·접근성 검사 0건)를 확인했습니다.
+- 배포 전 3개 브라우저 자동 검사에서 서비스 워커가 서버의 `Vary` 헤더 때문에 오프라인에서 일부 스크립트·스타일 파일을 캐시에서 찾지 못하는 문제를 발견해, 검색어·`Vary` 차이를 무시하고 미리 캐시한 파일을 찾도록 보완했습니다.
 - `README.md`, `docs/teacher-guide.md`, `docs/improvement-plan.md`를 최신 내용으로 정리했습니다.
 - 2차 개선(v2)을 GitHub Pages에 배포했습니다: https://wbmaker2.github.io/shadow-puppet-studio/
 
