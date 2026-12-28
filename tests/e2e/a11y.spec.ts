@@ -72,11 +72,17 @@ test.describe("접근성 검사 (axe)", () => {
     await page.keyboard.press("Escape");
     await expect(page.locator("dialog[open]")).toHaveCount(0);
 
-    await page.getByTestId("open-record").click();
-    await expect(page.locator("#record-canvas")).toBeVisible();
-    await expectNoSeriousViolations(page, "영상 녹화");
-    await page.keyboard.press("Escape");
-    await expect(page.locator("dialog[open]")).toHaveCount(0);
+    // 녹화(MediaRecorder + captureStream)를 지원하지 않는 브라우저(WebKit 등)에서는 녹화 버튼이 숨는다.
+    const recordBtn = page.getByTestId("open-record");
+    if ((await recordBtn.count()) > 0) {
+      await recordBtn.click();
+      await expect(page.locator("#record-canvas")).toBeVisible();
+      await expectNoSeriousViolations(page, "영상 녹화");
+      await page.keyboard.press("Escape");
+      await expect(page.locator("dialog[open]")).toHaveCount(0);
+    } else {
+      await expect(page.locator("#record-unsupported")).toBeVisible();
+    }
 
     await page.locator("#btn-present").click();
     await expect(page.locator("dialog.presentation-dialog[open]")).toBeVisible();
