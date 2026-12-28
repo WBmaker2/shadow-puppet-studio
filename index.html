@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <!-- CSP_PLACEHOLDER -->
+    <meta name="theme-color" content="#1d1521" />
+    <meta
+      name="description"
+      content="도형 인형을 조립해 관절을 움직이고, 빛나는 막 위에서 짧은 그림자 인형극을 만들어 영상으로 녹화하는 애니메이션 스튜디오"
+    />
+    <title>그림자 인형극 스튜디오</title>
+    <link rel="manifest" href="%BASE_URL%manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="%BASE_URL%favicon.svg" />
+    <link rel="apple-touch-icon" href="%BASE_URL%icons/icon-192.png" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content" id="skip-link">본문으로 건너뛰기</a>
+    <div id="app">
+      <div class="boot-screen" role="status" aria-live="polite">
+        <span class="boot-lamp" aria-hidden="true"></span>
+        <p>무대의 불을 켜는 중…</p>
+      </div>
+    </div>
+    <div id="live-region-global" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+    <noscript>이 앱은 JavaScript가 필요합니다. 브라우저에서 JavaScript를 켜 주세요.</noscript>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
