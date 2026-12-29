@@ -123,7 +123,10 @@ test.describe("3차 개선 기능", () => {
     await gallery.locator("#gallery-subject").selectOption("음악");
     await expect(gallery.locator(".gallery-card")).toHaveCount(2);
     await gallery.locator("#gallery-subject").selectOption("");
+    // ‘고양이’는 두 템플릿에 나오고, ‘설날’은 고양이와 등불에만 나온다.
     await gallery.locator("#gallery-search").fill("고양이");
+    await expect(gallery.locator(".gallery-card")).toHaveCount(2);
+    await gallery.locator("#gallery-search").fill("설날");
     await expect(gallery.locator(".gallery-card")).toHaveCount(1);
     await gallery.locator(".gallery-card").locator(".gallery-standard-chip").first().waitFor();
     await page.keyboard.press("Escape");
