@@ -1,6 +1,6 @@
 import { activeSubtitles, wrapTextLines } from "../domain/subtitles";
 import { clamp } from "../domain/math";
-import { STAGE_H, type SubtitleCue, type SubtitleStyle } from "../domain/types";
+import { STAGE_H, type SubtitleCue, type SubtitleOutline, type SubtitleStyle } from "../domain/types";
 
 export const SANS_FONT =
   '"Apple SD Gothic Neo", "Pretendard", "Noto Sans KR", "Malgun Gothic", system-ui, sans-serif';
@@ -10,6 +10,8 @@ export const SERIF_FONT =
 type SubtitleLayoutOptions = {
   style?: SubtitleStyle;
   bgOpacity?: number;
+  /** 자막 외곽선 강도: strong이면 배경을 진하게 하고 글자에 어두운 외곽선을 두른다. */
+  outline?: SubtitleOutline;
   /** 포스터 제목 배지가 있을 때 위쪽 자막을 아래로 내린다. */
   topOffset?: number;
 };
@@ -104,9 +106,18 @@ function fitCueBox(ctx: CanvasRenderingContext2D, cue: SubtitleCue, style: Subti
   return { cue, ...metrics };
 }
 
-function drawBox(ctx: CanvasRenderingContext2D, layout: BoxLayout, x: number, y: number, bgOpacity: number): void {
-  const { cue, lines, fontSize, lineHeight, speakerSize, width, height, padX, padY } = layout;
+function drawBox(
+  ctx: CanvasRenderingContext2D,
+  layout: BoxLayout,
+  x: number,
+  y: number,
+  bgOpacity: number,
+  outline: SubtitleOutline,
+): void {
+  const { cue, lines, fontSize, lineHeight, speakerSize, width, height, padY } = layout;
   const left = x - width / 2;
+  const strong = outline === "strong";
+  const fillAlpha = strong ? 0.97 : bgOpacity;
 
   ctx.save();
   ctx.shadowColor = "rgba(0, 0, 0, 0.28)";
@@ -114,15 +125,15 @@ function drawBox(ctx: CanvasRenderingContext2D, layout: BoxLayout, x: number, y:
   ctx.shadowOffsetY = 3;
   ctx.beginPath();
   ctx.roundRect(left, y, width, height, 12);
-  ctx.fillStyle = `rgba(23, 18, 31, ${bgOpacity.toFixed(3)})`;
+  ctx.fillStyle = `rgba(23, 18, 31, ${fillAlpha.toFixed(3)})`;
   ctx.fill();
   ctx.restore();
 
   ctx.save();
   ctx.beginPath();
   ctx.roundRect(left + 0.75, y + 0.75, width - 1.5, height - 1.5, 11.5);
-  ctx.strokeStyle = "rgba(255, 246, 223, 0.2)";
-  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = strong ? "rgba(255, 246, 223, 0.62)" : "rgba(255, 246, 223, 0.2)";
+  ctx.lineWidth = strong ? 2 : 1.5;
   ctx.stroke();
   ctx.restore();
 
@@ -131,20 +142,43 @@ function drawBox(ctx: CanvasRenderingContext2D, layout: BoxLayout, x: number, y:
   ctx.textBaseline = "top";
   let cursorY = y + padY;
 
+  const drawOutlined = (text: string, atY: number) => {
+    if (strong) {
+      ctx.save();
+      ctx.lineJoin = "round";
+      ctx.lineWidth = Math.max(3.5, fontSize * 0.14);
+      ctx.strokeStyle = "rgba(8, 5, 12, 0.96)";
+      ctx.strokeText(text, x, atY);
+      ctx.restore();
+    }
+    ctx.fillText(text, x, atY);
+  };
+
   if (cue.speaker) {
     ctx.font = `700 ${speakerSize}px ${SANS_FONT}`;
     ctx.fillStyle = "#ffd98a";
-    ctx.fillText(cue.speaker, x, cursorY);
+    drawOutlined(cue.speaker, cursorY);
     cursorY += speakerSize + 4;
   }
   ctx.font = `700 ${fontSize}px ${SANS_FONT}`;
   ctx.fillStyle = "#fffaf0";
   // 흰 글씨가 배경 박스 안에서 또렷하게 보이도록 아주 옅은 그림자를 더한다.
   ctx.shadowColor = "rgba(0,0,0,0.35)";
-  ctx.shadowBlur = 1.5;
+  ctx.shadowBlur = strong ? 3 : 1.5;
   ctx.shadowOffsetY = 1;
   for (const line of lines) {
-    ctx.fillText(line, x, cursorY + (lineHeight - fontSize) / 2);
+    const lineY = cursorY + (lineHeight - fontSize) / 2;
+    if (strong) {
+      // 외곽선은 그림자 없이 먼저 긋고, 글자는 외곽선 위에 또렷하게 채운다.
+      ctx.save();
+      ctx.shadowColor = "transparent";
+      ctx.lineJoin = "round";
+      ctx.lineWidth = Math.max(3.5, fontSize * 0.14);
+      ctx.strokeStyle = "rgba(8, 5, 12, 0.96)";
+      ctx.strokeText(line, x, lineY);
+      ctx.restore();
+    }
+    ctx.fillText(line, x, lineY);
     cursorY += lineHeight;
   }
   ctx.restore();
@@ -165,6 +199,7 @@ export function drawSubtitles(
   if (active.length === 0) return;
   const style = options.style ?? "basic";
   const bgOpacity = clamp(options.bgOpacity ?? 0.84, 0.8, 1);
+  const outline = options.outline ?? "normal";
   const topOffset = options.topOffset ?? 24;
   const layouts = active.map((cue) => fitCueBox(ctx, cue, style));
 
@@ -173,7 +208,7 @@ export function drawSubtitles(
 
   let topCursor = topOffset;
   for (const layout of top) {
-    drawBox(ctx, layout, 480, topCursor, bgOpacity);
+    drawBox(ctx, layout, 480, topCursor, bgOpacity, outline);
     topCursor += layout.height + BOX_GAP;
   }
 
@@ -181,7 +216,7 @@ export function drawSubtitles(
   for (let i = bottom.length - 1; i >= 0; i--) {
     const layout = bottom[i];
     const y = bottomCursor - layout.height;
-    drawBox(ctx, layout, 480, y, bgOpacity);
+    drawBox(ctx, layout, 480, y, bgOpacity, outline);
     bottomCursor = y - BOX_GAP;
   }
 }

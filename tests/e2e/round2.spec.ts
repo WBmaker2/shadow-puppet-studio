@@ -316,6 +316,8 @@ test.describe("2차 개선 기능", () => {
     await expect(page.locator("#transport-time")).toContainText("0:05.0");
     await page.getByTestId("open-record").click();
     await expect(page.locator("#record-canvas")).toBeVisible();
+    // v3: 마이크 병합은 실시간 녹화 방식에서 시험한다.
+    await page.selectOption("#record-engine", "realtime");
     await expect(page.locator("#record-mic")).toBeEnabled();
     await page.locator("#record-mic").check();
     await page.locator("#record-quality").selectOption("standard");

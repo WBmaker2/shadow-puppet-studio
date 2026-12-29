@@ -13,6 +13,8 @@ import {
 import { clear, errorMessage, h, setCssVar, withFocusPreserved } from "./dom";
 import { icon } from "./icons";
 
+export type LoopInfo = { startSec: number; endSec: number; enabled: boolean };
+
 export type TimelineActions = {
   /** 재생 중이면 멈추고 해당 시각으로 이동 */
   seek: (timeSec: number) => void;
@@ -20,6 +22,10 @@ export type TimelineActions = {
   onError: (message: string) => void;
   /** 길이 변경 확인 모달을 거쳐 실제로 적용 */
   requestDurationChange: (newDuration: number) => Promise<boolean>;
+  /** A–B 반복 구간 읽기 (없으면 null) */
+  getLoop?: () => LoopInfo | null;
+  /** A–B 반복 구간 변경 (null이면 해제) */
+  onLoopChange?: (loop: LoopInfo | null) => void;
 };
 
 const EFFECT_SHORT_LABELS: Record<string, string> = {
@@ -54,6 +60,7 @@ export class TimelineView {
   private currentTime = 0;
   private zoom: ZoomLevel = 1;
   private showAllTracks = false;
+  private loopDraft: LoopInfo | null = null;
 
   constructor(container: HTMLElement, store: EditorStore, actions: TimelineActions) {
     this.container = container;
@@ -82,10 +89,29 @@ export class TimelineView {
       ) {
         this.renderAll();
       }
-    } else if (event.type === "selection") {
+    } else if (event.type === "selection" || event.type === "keyframes-selection") {
       this.renderAll();
     }
   };
+
+  /** A–B 반복 구간을 바꾸고 화면을 다시 그린다. */
+  private setLoop(loop: LoopInfo | null): void {
+    const clamped = loop
+      ? {
+          startSec: roundTime(clamp(Math.min(loop.startSec, loop.endSec), 0, this.store.project.durationSec)),
+          endSec: roundTime(clamp(Math.max(loop.startSec, loop.endSec), 0, this.store.project.durationSec)),
+          enabled: loop.enabled,
+        }
+      : null;
+    this.loopDraft = clamped;
+    this.actions.onLoopChange?.(clamped);
+    this.renderAll();
+  }
+
+  /** 현재 반복 구간 (편집기 상태 → 없으면 null) */
+  private getLoop(): LoopInfo | null {
+    return this.actions.getLoop?.() ?? this.loopDraft;
+  }
 
   private cycleZoom(): void {
     this.zoom = this.zoom === 1 ? 2 : this.zoom === 2 ? 4 : 1;
@@ -174,6 +200,57 @@ export class TimelineView {
         this.showAllTracks ? "선택 인형만" : "전체 트랙",
       );
 
+      const loopNow = this.getLoop();
+      const loopBtn = h(
+        "button",
+        {
+          type: "button",
+          id: "tl-loop-btn",
+          class: `btn btn-ghost btn-xs tl-tool-btn toggle-btn${loopNow?.enabled ? " is-pressed" : ""}`,
+          "aria-pressed": loopNow?.enabled ? "true" : "false",
+          "aria-label": loopNow ? `구간 반복 ${loopNow.enabled ? "끄기" : "켜기"} (${loopNow.startSec.toFixed(1)}~${loopNow.endSec.toFixed(1)}초)` : "현재 시각부터 2초 구간 반복 만들기",
+          title: loopNow ? "구간 반복 켜기/끄기 (눈금을 드래그하면 구간을 다시 정해요)" : "현재 시각부터 2초 반복 구간 만들기 (눈금을 드래그해 조절)",
+          onclick: () => {
+            const current = this.getLoop();
+            if (current) {
+              this.setLoop({ ...current, enabled: !current.enabled });
+              this.actions.announce(
+                !current.enabled
+                  ? `구간 반복을 켰어요. ${current.startSec.toFixed(1)}~${current.endSec.toFixed(1)}초를 반복해요.`
+                  : "구간 반복을 잠시 껐어요.",
+              );
+              return;
+            }
+            const duration = this.store.project.durationSec;
+            const startSec = Math.min(this.store.currentTime, Math.max(0, duration - 2));
+            const endSec = Math.min(duration, startSec + 2);
+            this.setLoop({ startSec, endSec, enabled: true });
+            this.actions.announce(
+              `구간 반복을 만들었어요. ${startSec.toFixed(1)}~${endSec.toFixed(1)}초. 눈금을 드래그하면 구간을 바꿀 수 있어요.`,
+            );
+          },
+        },
+        icon("repeat", 14),
+        loopNow?.enabled ? `반복 ${loopNow.startSec.toFixed(1)}~${loopNow.endSec.toFixed(1)}초` : "구간 반복",
+      );
+      const loopClearBtn = loopNow
+        ? h(
+            "button",
+            {
+              type: "button",
+              id: "tl-loop-clear",
+              class: "btn btn-ghost btn-xs tl-tool-btn",
+              "aria-label": "반복 구간 해제",
+              title: "반복 구간 해제",
+              onclick: () => {
+                this.setLoop(null);
+                this.actions.announce("반복 구간을 해제했어요.");
+              },
+            },
+            "구간 해제",
+          )
+        : null;
+
       const header = h(
         "header",
         { class: "tl-head" },
@@ -192,7 +269,14 @@ export class TimelineView {
               "5초에서 30초 사이. 줄이면 끝을 넘는 항목은 확인 후 정리됩니다.",
             ),
           ),
-          h("div", { class: "tl-tools", role: "group", "aria-label": "타임라인 보기 도구" }, zoomBtn, tracksBtn),
+          h(
+            "div",
+            { class: "tl-tools", role: "group", "aria-label": "타임라인 보기 도구" },
+            zoomBtn,
+            tracksBtn,
+            loopBtn,
+            loopClearBtn,
+          ),
         ),
       );
 
@@ -208,7 +292,7 @@ export class TimelineView {
           tick.label ? h("span", { class: "tl-tick-label" }, tick.label) : null,
         ),
       );
-      const ruler = h("div", { class: "tl-ruler", "aria-hidden": "true" }, ...ticks);
+      const ruler = h("div", { class: "tl-ruler", "data-loop-ruler": "true", title: "드래그해서 A–B 반복 구간 정하기" }, ...ticks);
 
       /* ── 스크러버 ── */
       this.scrubber = h("input", {
@@ -294,6 +378,7 @@ export class TimelineView {
       );
 
       /* ── 키프레임 레인 (선택 인형만 또는 전체 인형) ── */
+      const selectedKfIds = new Set(store.selectedKeyframes);
       const selectedPuppet = project.puppets.find((p) => p.id === store.selectedPuppetId) ?? null;
       const selectedTrack: PuppetTrack | undefined = selectedPuppet ? trackFor(project, selectedPuppet.id) : undefined;
       const labels: HTMLElement[] = [
@@ -314,7 +399,7 @@ export class TimelineView {
             "button",
             {
               type: "button",
-              class: "kf-marker",
+              class: `kf-marker${selectedKfIds.has(kf.id) ? " is-selected-kf" : ""}`,
               "data-kf-id": kf.id,
               "data-kf-time": String(kf.timeSec),
               "data-focus-key": `kf-${kf.id}`,
@@ -378,7 +463,7 @@ export class TimelineView {
               "button",
               {
                 type: "button",
-                class: `kf-marker kf-summary-marker${isPrimary ? " is-primary-lane" : ""}${isGroup ? " is-group-lane" : ""}`,
+                class: `kf-marker kf-summary-marker${isPrimary ? " is-primary-lane" : ""}${isGroup ? " is-group-lane" : ""}${selectedKfIds.has(kf.id) ? " is-selected-kf" : ""}`,
                 "data-kf-id": kf.id,
                 "data-kf-time": String(kf.timeSec),
                 "data-kf-puppet": puppet.id,
@@ -403,11 +488,23 @@ export class TimelineView {
         }
       }
 
-      /* ── 트랙 영역 + 플레이헤드 ── */
+      /* ── 트랙 영역 + 반복 구간 + 플레이헤드 ── */
       this.playhead = h("div", { class: "tl-playhead", "aria-hidden": "true" }, h("span", { class: "tl-playhead-head" }));
       setCssVar(this.playhead, "left", pct(current / duration));
+      const loopBand = loopNow && loopNow.endSec - loopNow.startSec >= 0.05
+        ? (() => {
+            const band = h("div", {
+              class: `tl-loop-band${loopNow.enabled ? " is-enabled" : ""}`,
+              "data-loop-band": "true",
+              "aria-hidden": "true",
+            });
+            setCssVar(band, "left", pct(loopNow.startSec / duration));
+            setCssVar(band, "width", pct((loopNow.endSec - loopNow.startSec) / duration));
+            return band;
+          })()
+        : null;
 
-      const tracks = h("div", { class: "tl-tracks" }, ruler, scrubRow, ...laneRows, this.playhead);
+      const tracks = h("div", { class: "tl-tracks" }, ruler, scrubRow, loopBand, ...laneRows, this.playhead);
       tracks.style.minWidth = `${this.zoom * 100}%`;
       this.tracksViewport = h(
         "div",
@@ -417,10 +514,76 @@ export class TimelineView {
       const labelsCol = h("div", { class: "tl-labels", "aria-hidden": "true" }, ...labels);
       const body = h("div", { class: `tl-body${this.zoom > 1 ? " is-zoomed" : ""}` }, labelsCol, this.tracksViewport);
 
+      // 눈금 드래그: A–B 반복 구간 정하기 (짧게 누르면 그 시각으로 이동)
+      ruler.addEventListener("pointerdown", (event: PointerEvent) => {
+        if (event.pointerType === "mouse" && event.button !== 0) return;
+        if (this.store.playing) return;
+        const rect = ruler.getBoundingClientRect();
+        if (rect.width <= 0) return;
+        event.preventDefault();
+        try {
+          ruler.setPointerCapture(event.pointerId);
+        } catch {
+          // 캡처 실패 시에도 포인터 이벤트는 계속 받는다.
+        }
+        const timeAt = (clientX: number) => clamp(((clientX - rect.left) / rect.width) * duration, 0, duration);
+        const start = timeAt(event.clientX);
+        let dragging = false;
+        const preview = h("div", { class: "tl-loop-band is-dragging", "aria-hidden": "true" });
+        const showPreview = (a: number, b: number) => {
+          const lo = Math.min(a, b);
+          const hi = Math.max(a, b);
+          setCssVar(preview, "left", pct(lo / duration));
+          setCssVar(preview, "width", pct((hi - lo) / duration));
+          if (!preview.isConnected) tracks.appendChild(preview);
+        };
+        const onMove = (moveEvent: PointerEvent) => {
+          if (moveEvent.pointerId !== event.pointerId) return;
+          if (!dragging && Math.abs(moveEvent.clientX - event.clientX) < 5) return;
+          dragging = true;
+          showPreview(start, timeAt(moveEvent.clientX));
+        };
+        const onUp = (upEvent: PointerEvent) => {
+          if (upEvent.pointerId !== event.pointerId) return;
+          ruler.removeEventListener("pointermove", onMove);
+          ruler.removeEventListener("pointerup", onUp);
+          ruler.removeEventListener("pointercancel", onCancel);
+          try {
+            if (ruler.hasPointerCapture(event.pointerId)) ruler.releasePointerCapture(event.pointerId);
+          } catch {
+            // 이미 해제됨
+          }
+          preview.remove();
+          if (!dragging) {
+            this.actions.seek(roundTime(start));
+            return;
+          }
+          const end = timeAt(upEvent.clientX);
+          const lo = roundTime(Math.min(start, end));
+          const hi = roundTime(Math.max(start, end));
+          if (hi - lo < 0.2) {
+            this.actions.announce("반복 구간이 너무 짧아요. 눈금을 조금 더 길게 드래그해 주세요.");
+            return;
+          }
+          this.setLoop({ startSec: lo, endSec: hi, enabled: true });
+          this.actions.announce(`A–B 반복 구간을 ${lo.toFixed(1)}~${hi.toFixed(1)}초로 정했어요.`);
+        };
+        const onCancel = (cancelEvent: PointerEvent) => {
+          if (cancelEvent.pointerId !== event.pointerId) return;
+          ruler.removeEventListener("pointermove", onMove);
+          ruler.removeEventListener("pointerup", onUp);
+          ruler.removeEventListener("pointercancel", onCancel);
+          preview.remove();
+        };
+        ruler.addEventListener("pointermove", onMove);
+        ruler.addEventListener("pointerup", onUp);
+        ruler.addEventListener("pointercancel", onCancel);
+      });
+
       const help = h(
         "p",
         { class: "tl-help" },
-        "키프레임을 좌우로 끌어 시각을 옮길 수 있어요(기본 0.1초 스냅, Alt를 누르면 0.01초). 선택한 키프레임은 ←/→(0.1초), Shift+←/→(1초)로도 옮깁니다. ‘전체 트랙’을 켜면 다른 인형의 키프레임을 눌러 선택할 수 있어요.",
+        "키프레임을 좌우로 끌어 시각을 옮길 수 있어요(기본 0.1초 스냅, Alt를 누르면 0.01초). 키프레임을 Ctrl/⌘+클릭하면 여러 개를 골라 복사·삭제할 수 있어요. 눈금을 드래그하면 A–B 반복 구간이 만들어지고 ‘구간 반복’으로 켜고 끌 수 있어요. ‘전체 트랙’을 켜면 다른 인형의 키프레임을 눌러 선택할 수 있어요.",
       );
 
       const panel = h("section", { class: "timeline-panel", "aria-label": "타임라인" }, header, body, help);
@@ -522,6 +685,24 @@ export class TimelineView {
       };
       const onUp = (upEvent: PointerEvent) => {
         if (upEvent.pointerId !== event.pointerId) return;
+        if (!dragging && (upEvent.ctrlKey || upEvent.metaKey || upEvent.shiftKey)) {
+          // Ctrl/⌘/Shift+클릭: 시각 이동 대신 다중 선택 토글
+          button.removeEventListener("pointermove", onMove);
+          button.removeEventListener("pointerup", onUp);
+          button.removeEventListener("pointercancel", onCancel);
+          try {
+            if (button.hasPointerCapture(event.pointerId)) button.releasePointerCapture(event.pointerId);
+          } catch {
+            // 이미 해제됨
+          }
+          const selected = this.store.toggleKeyframeSelection(keyframeId);
+          this.actions.announce(
+            selected
+              ? `${originalTime.toFixed(2)}초 키프레임을 선택했어요.`
+              : `${originalTime.toFixed(2)}초 키프레임 선택을 풀었어요.`,
+          );
+          return;
+        }
         finish(true);
       };
       const onCancel = (cancelEvent: PointerEvent) => {

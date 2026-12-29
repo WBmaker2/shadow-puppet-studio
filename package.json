@@ -1,7 +1,7 @@
 {
   "name": "shadow-puppet-studio",
   "private": true,
-  "version": "1.0.0",
+  "version": "3.0.0",
   "type": "module",
   "description": "도형 인형을 조립해 관절을 움직이고, 빛나는 막 위에서 짧은 그림자 인형극을 만들어 녹화하는 애니메이션 스튜디오",
   "scripts": {
@@ -12,15 +12,21 @@
     "test:watch": "vitest",
     "test:e2e": "npm run build && playwright test",
     "check:budget": "node scripts/check-budget.mjs",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src tests scripts",
+    "test:coverage": "vitest run --coverage",
+    "test:all": "npm run lint && npm test && npm run build && npm run check:budget"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.1",
     "@playwright/test": "^1.66.1",
     "@types/node": "^24.19.5",
+    "@vitest/coverage-v8": "^5.1.2",
     "axe-core": "^4.14.1",
+    "eslint": "^9.39.5",
     "fake-indexeddb": "^6.2.9",
     "typescript": "^5.9.3",
+    "typescript-eslint": "^8.79.0",
     "vite": "^8.4.6",
     "vitest": "^5.1.2"
   },

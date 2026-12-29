@@ -4107,7 +4107,7 @@ details[open] > summary .collapse-caret {
 }
 
 .btn.is-muted {
-  opacity: 0.45;
+  border-style: dashed;
   box-shadow: none;
 }
 

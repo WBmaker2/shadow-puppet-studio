@@ -3,6 +3,7 @@ import { applyTransform } from "../domain/puppet";
 import { drawPuppet } from "../render/puppet-draw";
 import { createPreset, type PresetKey } from "../data/presets";
 import { ENGLISH_KIT, OBSERVATION_CHECKLIST, RUBRIC } from "../data/guide";
+import { OBSERVATION_RATINGS, loadObservation, type ObservationEntry, type ObservationRating } from "../data/assessment";
 import { h, clear } from "./dom";
 
 function ensurePrintRoot(): HTMLElement {
@@ -76,7 +77,11 @@ const PATTERN_PAGES: { key: PresetKey; label: string; hint: string }[] = [
   { key: "princess", label: "공주", hint: "왕관·머리·드레스·팔 2개·쪽머리" },
 ];
 
-function buildRubricSheet(root: HTMLElement): void {
+function underlineOrValue(value: string, fallback: string): string {
+  return value.trim().length > 0 ? value.trim() : fallback;
+}
+
+function buildRubricSheet(root: HTMLElement, assessment?: ObservationEntry): void {
   root.appendChild(
     h(
       "section",
@@ -145,9 +150,9 @@ function buildRubricSheet(root: HTMLElement): void {
       h(
         "div",
         { class: "print-observe-meta" },
-        h("span", {}, "모둠: ______________________"),
-        h("span", {}, "관찰 날짜: ________년 ____월 ____일"),
-        h("span", {}, "관찰자: ____________________"),
+        h("span", {}, `모둠: ${underlineOrValue(assessment?.groupName ?? "", "______________________")}`),
+        h("span", {}, `관찰 날짜: ${underlineOrValue(assessment?.date ?? "", "________년 ____월 ____일")}`),
+        h("span", {}, `관찰자: ${underlineOrValue(assessment?.observer ?? "", "____________________")}`),
       ),
       h(
         "table",
@@ -168,17 +173,22 @@ function buildRubricSheet(root: HTMLElement): void {
         h(
           "tbody",
           {},
-          ...OBSERVATION_CHECKLIST.map((item) =>
-            h(
+          ...OBSERVATION_CHECKLIST.map((item, index) => {
+            const chosen: ObservationRating | undefined = assessment?.ratings[index];
+            return h(
               "tr",
               {},
               h("td", {}, item),
-              h("td", { class: "print-circle" }, "○"),
-              h("td", { class: "print-circle" }, "○"),
-              h("td", { class: "print-circle" }, "○"),
-              h("td", {}),
-            ),
-          ),
+              ...OBSERVATION_RATINGS.map((rating) =>
+                h(
+                  "td",
+                  { class: `print-circle${chosen === rating ? " is-marked" : ""}` },
+                  chosen === rating ? "●" : "○",
+                ),
+              ),
+              h("td", { class: "print-observe-memo" }, assessment?.memo[index] ?? ""),
+            );
+          }),
         ),
       ),
       h(
@@ -284,18 +294,106 @@ function buildEnglishSheet(root: HTMLElement): void {
   );
 }
 
+
+/** 자기평가·동료 피드백 슬립: A4 한 장에 2장(자르는 선 포함) */
+function buildFeedbackSheet(root: HTMLElement): void {
+  const slip = () =>
+    h(
+      "article",
+      { class: "print-feedback-slip" },
+      h("p", { class: "print-kicker" }, "그림자 인형극 스튜디오 · 피드백 슬립"),
+      h("h2", {}, "좋은 점 2가지와 바랄 점 1가지"),
+      h("p", { class: "print-slip-meta" }, "발표한 모둠: ______________________     듣는 사람: ______________________"),
+      h("div", { class: "print-slip-lines" },
+        h("span", {}, "1. 좋은 점 (구체적으로) "),
+        h("span", {}, "2. 좋은 점 (구체적으로) "),
+        h("span", {}, "3. 다음에 바랄 점 (한 가지) "),
+      ),
+      h("p", { class: "print-slip-foot" }, "공연을 본 뒤 1분 안에 적어 발표 모둠에게 건네 주세요."),
+    );
+  root.appendChild(
+    h(
+      "section",
+      { class: "print-page print-page-feedback" },
+      h(
+        "header",
+        { class: "print-head" },
+        h("p", { class: "print-kicker" }, "그림자 인형극 스튜디오 · 동료 피드백"),
+        h("h1", {}, "공연 피드백 슬립"),
+        h("p", { class: "print-instruction" }, "가운데 점선을 따라 잘라 두 사람이 나눠 쓸 수 있어요. ‘좋은 점’은 본 장면을 떠올리며 구체적으로 적어요."),
+      ),
+      slip(),
+      h("div", { class: "print-cut-line", "aria-hidden": "true" }, "✂ - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -"),
+      slip(),
+    ),
+  );
+}
+
+/** English Kit의 문장 틀·낱말 카드 페이지 (인쇄용) */
+function buildEnglishCardsPage(root: HTMLElement): void {
+  root.appendChild(
+    h(
+      "section",
+      { class: "print-page print-page-english-cards" },
+      h(
+        "header",
+        { class: "print-head" },
+        h("p", { class: "print-kicker" }, "SHADOW PUPPET STUDIO · ENGLISH KIT"),
+        h("h1", {}, "Sentence Frames & Word Cards"),
+        h("p", { class: "print-instruction" }, "Use the sentence frames to write subtitles or narration. Cut out the word cards for a matching game or a word wall."),
+      ),
+      h(
+        "table",
+        { class: "print-english-frames" },
+        h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Scene"), h("th", { scope: "col" }, "Sentence frame"))),
+        h(
+          "tbody",
+          {},
+          ...ENGLISH_KIT.sentenceFrames.map((frame) =>
+            h("tr", {}, h("th", { scope: "row" }, frame.scene), h("td", {}, frame.frame)),
+          ),
+        ),
+      ),
+      h(
+        "div",
+        { class: "print-word-cards" },
+        ...ENGLISH_KIT.wordCards.map((card) =>
+          h(
+            "div",
+            { class: "print-word-card" },
+            h("strong", {}, card.word),
+            h("span", {}, card.meaning),
+          ),
+        ),
+      ),
+      h(
+        "footer",
+        { class: "print-foot" },
+        h("span", {}, "Shadow Puppet Studio · English Kit"),
+        h("span", {}, "Print or save as PDF from the browser print dialog."),
+      ),
+    ),
+  );
+}
+
 /** A4 인쇄 자료. 브라우저 인쇄 대화상자에서 PDF로 저장할 수 있다. */
-export function openPrintSheet(mode: "patterns" | "storyboard" | "rubric" | "english"): void {
+export function openPrintSheet(mode: "patterns" | "storyboard" | "rubric" | "english" | "feedback", assessment?: ObservationEntry): void {
   const root = ensurePrintRoot();
   clear(root);
 
   if (mode === "rubric") {
-    buildRubricSheet(root);
+    buildRubricSheet(root, assessment ?? loadObservation());
     window.setTimeout(() => window.print(), 80);
     return;
   }
   if (mode === "english") {
     buildEnglishSheet(root);
+    buildEnglishCardsPage(root);
+    window.setTimeout(() => window.print(), 80);
+    return;
+  }
+  if (mode === "feedback") {
+    buildFeedbackSheet(root);
     window.setTimeout(() => window.print(), 80);
     return;
   }
@@ -387,10 +485,14 @@ export function printStoryboard(): void {
   openPrintSheet("storyboard");
 }
 
-export function printRubricAndChecklist(): void {
-  openPrintSheet("rubric");
+export function printRubricAndChecklist(assessment?: ObservationEntry): void {
+  openPrintSheet("rubric", assessment);
 }
 
 export function printEnglishKit(): void {
   openPrintSheet("english");
+}
+
+export function printFeedbackSlips(): void {
+  openPrintSheet("feedback");
 }

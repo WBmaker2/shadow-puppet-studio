@@ -182,14 +182,22 @@ export function openPuppetBuilder(opts: PuppetBuilderOptions): void {
   let handle: DialogHandle | null = null;
 
   // DOM 참조
+  // eslint-disable-next-line prefer-const
   let previewCanvas: HTMLCanvasElement;
   let previewCtx: CanvasRenderingContext2D | null = null;
+  // eslint-disable-next-line prefer-const
   let treeHost: HTMLElement;
+  // eslint-disable-next-line prefer-const
   let controlsHost: HTMLElement;
+  // eslint-disable-next-line prefer-const
   let errorEl: HTMLElement;
+  // eslint-disable-next-line prefer-const
   let noteEl: HTMLElement;
+  // eslint-disable-next-line prefer-const
   let countEl: HTMLElement;
+  // eslint-disable-next-line prefer-const
   let nameInput: HTMLInputElement;
+  // eslint-disable-next-line prefer-const
   let liveEl: HTMLElement;
 
   let angleInput: HTMLInputElement | null = null;
@@ -238,7 +246,12 @@ export function openPuppetBuilder(opts: PuppetBuilderOptions): void {
       subtitles: [],
       effects: [],
       soundEnabled: false,
-      version: 1,
+      intro: "none",
+      outro: "none",
+      fadeEdges: false,
+      bgm: "none",
+      camera: { zoom: 1, x: 480, y: 270 },
+      version: 2,
     };
   }
 
@@ -322,21 +335,7 @@ export function openPuppetBuilder(opts: PuppetBuilderOptions): void {
     updatePreviewAria();
   }
 
-  function syncPivotControls(): void {
-    const part = selectedPart();
-    if (!part) return;
-    if (pivotXInput) pivotXInput.value = String(roundTo(part.pivot.x, 1));
-    if (pivotYInput) pivotYInput.value = String(roundTo(part.pivot.y, 1));
-  }
 
-  function syncDimControls(): void {
-    const part = selectedPart();
-    if (!part) return;
-    for (const field of dimensionFields(part.shape)) {
-      const input = dimInputs.get(field.key);
-      if (input) input.value = String(roundTo(field.value, 1));
-    }
-  }
 
   function syncFlipButton(): void {
     const part = selectedPart();

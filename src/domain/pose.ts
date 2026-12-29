@@ -1,4 +1,4 @@
-import { clamp, deepClone, easeInOut, lerp, lerpAngle, roundTime } from "./math";
+import { clamp, easeInOut, lerp, lerpAngle, roundTime } from "./math";
 import { uid } from "./ids";
 import {
   MAX_DURATION,

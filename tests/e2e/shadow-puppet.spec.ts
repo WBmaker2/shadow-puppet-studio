@@ -207,13 +207,15 @@ test.describe("그림자 인형극 스튜디오", () => {
     // 삭제 2차 확인: 취소하면 남고, 확인하면 사라진다.
     const copyCard = page.locator(".show-card").filter({ hasText: "토끼와 달 2 복사본" });
     await copyCard.locator('[data-action="delete"]').click();
-    await expect(page.locator("dialog[open] .confirm-message")).toContainText("완전히 삭제할까요");
+    await expect(page.locator("dialog[open] .confirm-message")).toContainText("휴지통으로 옮길까요");
     await page.locator("dialog[open] .modal-foot .btn-ghost").click();
     await expect(page.locator(".show-card")).toHaveCount(2);
     await copyCard.locator('[data-action="delete"]').click();
     await page.locator("dialog[open] .modal-foot .btn-danger").click();
     await expect(page.locator(".show-card")).toHaveCount(1);
     await expect(page.locator(".show-card").filter({ hasText: "토끼와 달 2 복사본" })).toHaveCount(0);
+    // v3: 삭제한 공연은 30일 동안 휴지통에 보관된다.
+    await expect(page.locator("#btn-open-trash")).toContainText("휴지통 (1)");
   });
 
   test("프로젝트 JSON 내보내기 → 가져오기 왕복, 손상·버전 오류 거부", async ({ page }, testInfo) => {
@@ -251,16 +253,18 @@ test.describe("그림자 인형극 스튜디오", () => {
 
     // 버전 불일치
     const badVersionPath = testInfo.outputPath("bad-version.json");
-    await writeFile(badVersionPath, JSON.stringify({ ...exported, version: 2 }));
+    await writeFile(badVersionPath, JSON.stringify({ ...exported, version: 3 }));
     await page.locator("#import-json-input").setInputFiles(badVersionPath);
-    await expect(page.locator("#import-error")).toContainText("버전 1 파일만");
+    await expect(page.locator("#import-error")).toContainText("버전 2 파일만");
     await expect(page.locator(".show-card")).toHaveCount(2);
   });
 
   test("포스터 PNG를 1280×720으로 내려받는다", async ({ page }, testInfo) => {
     await newProject(page);
-    const downloadPromise = page.waitForEvent("download");
     await page.getByTestId("export-poster").click();
+    await expect(page.locator("#poster-download")).toBeVisible();
+    const downloadPromise = page.waitForEvent("download");
+    await page.locator("#poster-download").click();
     const download = await downloadPromise;
     expect(download.suggestedFilename()).toMatch(/^shadow-puppet_poster_\d{8}_\d{4}\.png$/);
     const filePath = testInfo.outputPath("poster.png");
@@ -334,7 +338,9 @@ test.describe("그림자 인형극 스튜디오", () => {
 
     await page.getByTestId("open-record").click();
     await expect(page.locator("#record-canvas")).toBeVisible();
-    const downloadPromise = page.waitForEvent("download", { timeout: 20_000 });
+    // v3: 기본은 정밀 렌더이므로, MediaRecorder 모킹 시험은 실시간 녹화를 고른다.
+    await page.selectOption("#record-engine", "realtime");
+    const downloadPromise = page.waitForEvent("download", { timeout: 25_000 });
     await page.getByTestId("record-start").click();
 
     // 카운트다운 동안에는 시작 버튼이 숨고 취소 버튼이 보인다.

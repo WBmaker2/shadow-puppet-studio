@@ -38,6 +38,11 @@ test.describe("접근성 검사 (axe)", () => {
     await page.locator(".home-nav button").first().click();
     await expect(page.locator("dialog[open] .guide-dialog")).toBeVisible();
     await expectNoSeriousViolations(page, "교사용 수업 가이드");
+    await page.locator("#guide-teacher-tour").click();
+    await expect(page.locator(".tour-shell")).toBeVisible();
+    await expectNoSeriousViolations(page, "교사용 5분 둘러보기");
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".tour-shell")).toHaveCount(0);
     await page.keyboard.press("Escape");
 
     await page.getByTestId("open-storyboard").click();
@@ -60,9 +65,20 @@ test.describe("접근성 검사 (axe)", () => {
     await page.keyboard.press("Escape");
     await expect(page.locator("dialog[open]")).toHaveCount(0);
 
+    await page.locator("#tab-direction").click();
+    await expect(page.locator("#direction-bg-title")).toBeVisible();
+    await expectNoSeriousViolations(page, "편집기 연출 탭");
+    await page.locator("#tab-puppet").click();
+
     await page.locator("#btn-settings").click();
     await expect(page.locator("dialog[open] .settings-form")).toBeVisible();
     await expectNoSeriousViolations(page, "설정");
+    await page.keyboard.press("Escape");
+    await expect(page.locator("dialog[open]")).toHaveCount(0);
+
+    await page.getByTestId("export-poster").click();
+    await expect(page.locator("#poster-download")).toBeVisible();
+    await expectNoSeriousViolations(page, "포스터 내보내기");
     await page.keyboard.press("Escape");
     await expect(page.locator("dialog[open]")).toHaveCount(0);
 

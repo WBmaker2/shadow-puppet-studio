@@ -18,6 +18,7 @@ import {
   getPart,
   trackFor,
 } from "../domain/puppet";
+import { buildPresetTrack } from "../domain/motion-presets";
 import {
   addPropToProject,
   addPuppetToProject,
@@ -36,16 +37,26 @@ import {
 } from "../domain/subtitles";
 import { clampTime } from "../domain/timeline";
 import {
+  BGM_KINDS,
+  CAMERA_MAX_ZOOM,
+  CAMERA_MIN_ZOOM,
   EFFECT_LABELS,
+  INTRO_KINDS,
   MAX_DURATION,
   MAX_EFFECTS,
   MAX_KEYFRAMES,
   MAX_SUBTITLES,
   MIN_DURATION,
+  OUTRO_KINDS,
   type BackgroundTone,
+  type BgmKind,
+  type CameraSetting,
   type Easing,
   type EffectEvent,
   type EffectKind,
+  type IntroKind,
+  type MotionPresetId,
+  type OutroKind,
   type PoseValue,
   type Project,
   type Prop,
@@ -83,7 +94,8 @@ export type EditorEvent =
   | { type: "selection"; puppetId: string | null; partId: string | null; propId: string | null }
   | { type: "playback"; playing: boolean }
   | { type: "history" }
-  | { type: "clipboard" };
+  | { type: "clipboard" }
+  | { type: "keyframes-selection" };
 
 type Listener = (event: EditorEvent) => void;
 
@@ -115,6 +127,14 @@ export class EditorStore {
   poseClipboard: PoseValue | null = null;
   /** 복사한 포즈의 파츠 id·이름 순서 — 다른 인형에 붙여넣을 때 이름으로 관절을 이어 준다. */
   private poseClipboardParts: Array<{ id: string; name: string }> = [];
+  /** 선택한 인형의 키프레임 중 여러 개 선택한 id (복사·삭제용) */
+  selectedKeyframeIds: string[] = [];
+  /** 현재 세션에서 복사한 키프레임 묶음 (저장되지 않음) */
+  private keyframeClipboard: {
+    items: Array<{ offsetSec: number; easing: Easing; pose: PoseValue }>;
+    sourceParts: Array<{ id: string; name: string }>;
+    spanSec: number;
+  } | null = null;
 
   get groupPuppetIds(): string[] {
     return this.groupIds.filter((id) => id !== this.selectedPuppetId && this._project.puppets.some((p) => p.id === id));
@@ -197,9 +217,29 @@ export class EditorStore {
     }
     draft.updatedAt = Date.now();
     this._project = draft;
+    this.pruneKeyframeSelection();
     this.emit({ type: "project", reason: opts.reason });
     return true;
   }
+
+  private pruneKeyframeSelection(): void {
+    if (this.selectedKeyframeIds.length === 0) return;
+    const track = this.selectedPuppetId ? trackFor(this._project, this.selectedPuppetId) : undefined;
+    const valid = new Set(track?.keyframes.map((kf) => kf.id) ?? []);
+    this.selectedKeyframeIds = this.selectedKeyframeIds.filter((id) => valid.has(id));
+  }
+
+  /** 지금 선택한 인형의 트랙에서 실제로 존재하는 선택 키프레임 id만 돌려준다. */
+  get selectedKeyframes(): string[] {
+    const track = this.selectedPuppetId ? trackFor(this._project, this.selectedPuppetId) : undefined;
+    const valid = new Set(track?.keyframes.map((kf) => kf.id) ?? []);
+    return this.selectedKeyframeIds.filter((id) => valid.has(id));
+  }
+
+  get hasKeyframeClipboard(): boolean {
+    return Boolean(this.keyframeClipboard && this.keyframeClipboard.items.length > 0);
+  }
+
 
   private restoreSnapshot(snapshot: string): void {
     const restored = JSON.parse(snapshot) as Project;
@@ -207,6 +247,8 @@ export class EditorStore {
     this._project = restored;
     this.currentTime = clampTime(this.currentTime, restored.durationSec, true);
     this.groupIds = [];
+    this.selectedKeyframeIds = [];
+    this.pruneKeyframeSelection();
     this.pruneSelectionState();
     this.syncLivePosesInternal(this.currentTime);
     this.emit({ type: "project", reason: "history" });
@@ -258,6 +300,7 @@ export class EditorStore {
       this.selectedPartId = null;
       this.selectedPropId = null;
       this.groupIds = [];
+      this.selectedKeyframeIds = [];
       this.emitSelection();
       return;
     }
@@ -267,6 +310,7 @@ export class EditorStore {
     const prevPart = this.selectedPartId;
     const prevProp = this.selectedPropId;
     const hadGroup = this.groupIds.length > 0;
+    if (prevPuppet !== puppetId) this.selectedKeyframeIds = [];
     this.groupIds = [];
     this.selectedPuppetId = puppetId;
     this.selectedPropId = null;
@@ -336,6 +380,7 @@ export class EditorStore {
     this.selectedPuppetId = null;
     this.selectedPartId = null;
     this.groupIds = [];
+    this.selectedKeyframeIds = [];
     if (prev !== `null|null|${propId}|`) this.emitSelection();
   }
 
@@ -352,6 +397,7 @@ export class EditorStore {
     this.selectedPartId = null;
     this.selectedPropId = null;
     this.groupIds = [];
+    this.selectedKeyframeIds = [];
     this.emitSelection();
   }
 
@@ -639,6 +685,274 @@ export class EditorStore {
     }
     this.commitLivePose(puppetId, next, { label: "포즈 붙여넣기", reason: "pose" });
     return true;
+  }
+
+
+  /* ───────────────────────── 키프레임 다중 선택·복사·전체 이동 ───────────────────────── */
+
+  /** 체크박스로 키프레임을 선택/해제한다. (선택한 인형의 트랙만) */
+  toggleKeyframeSelection(keyframeId: string): boolean {
+    const track = this.selectedPuppetId ? trackFor(this._project, this.selectedPuppetId) : undefined;
+    if (!track || !track.keyframes.some((kf) => kf.id === keyframeId)) return false;
+    const index = this.selectedKeyframeIds.indexOf(keyframeId);
+    if (index >= 0) {
+      this.selectedKeyframeIds.splice(index, 1);
+      this.emit({ type: "keyframes-selection" });
+      return false;
+    }
+    this.selectedKeyframeIds.push(keyframeId);
+    this.emit({ type: "keyframes-selection" });
+    return true;
+  }
+
+  clearKeyframeSelection(): void {
+    if (this.selectedKeyframeIds.length === 0) return;
+    this.selectedKeyframeIds = [];
+    this.emit({ type: "keyframes-selection" });
+  }
+
+  /** 선택한 키프레임들을 현재 세션 클립보드에 복사한다. (파츠 id·이름 매핑 포함) */
+  copySelectedKeyframes(): number {
+    const puppetId = this.selectedPuppetId;
+    const puppet = puppetId ? this._project.puppets.find((p) => p.id === puppetId) : undefined;
+    const track = puppetId ? trackFor(this._project, puppetId) : undefined;
+    if (!puppet || !track) return 0;
+    const selected = new Set(this.selectedKeyframes);
+    const list = track.keyframes.filter((kf) => selected.has(kf.id)).sort((a, b) => a.timeSec - b.timeSec);
+    if (list.length === 0) return 0;
+    const origin = list[0].timeSec;
+    const items = list.map((kf) => ({
+      offsetSec: roundTime(kf.timeSec - origin),
+      easing: kf.easing,
+      pose: clonePose(kf.pose),
+    }));
+    this.keyframeClipboard = {
+      items,
+      sourceParts: puppet.parts.map((part) => ({ id: part.id, name: part.name })),
+      spanSec: items[items.length - 1].offsetSec,
+    };
+    this.emit({ type: "clipboard" });
+    return items.length;
+  }
+
+  /**
+   * 복사한 키프레임 묶음을 선택한 인형의 현재 시각에 붙여넣는다.
+   * 가장 이른 복사 키프레임이 현재 시각에 오도록 상대 간격을 유지한다.
+   * 파츠 id가 다르면 같은 이름의 파츠에 각도를 옮기고, 짝이 없는 파츠는 현재 포즈 값을 유지한다.
+   */
+  pasteKeyframesToSelected(): { added: number; startTime: number } {
+    const clipboard = this.keyframeClipboard;
+    const puppetId = this.selectedPuppetId;
+    const puppet = puppetId ? this._project.puppets.find((p) => p.id === puppetId) : undefined;
+    if (!clipboard || clipboard.items.length === 0) throw new Error("먼저 키프레임을 선택해 복사해 주세요.");
+    if (!puppetId || !puppet) throw new Error("키프레임을 붙여넣을 인형을 먼저 선택해 주세요.");
+    const duration = this._project.durationSec;
+    const startTime = roundTime(clampTime(this.currentTime, duration, true));
+    const times = clipboard.items.map((item) => roundTime(startTime + item.offsetSec));
+    for (const t of times) {
+      if (t > duration + 0.0001) {
+        throw new Error("복사한 키프레임 구간이 공연 끝을 넘어요. 현재 시각을 앞으로 옮긴 뒤 붙여넣어 주세요.");
+      }
+    }
+    const existingTrack = trackFor(this._project, puppetId);
+    const existingTimes = new Set((existingTrack?.keyframes ?? []).map((kf) => kf.timeSec));
+    for (const t of times) {
+      if (existingTimes.has(t)) {
+        throw new Error(`${t.toFixed(2)}초에 이미 키프레임이 있어요. 빈 시각으로 이동한 뒤 붙여넣어 주세요.`);
+      }
+    }
+    if ((existingTrack?.keyframes.length ?? 0) + times.length > MAX_KEYFRAMES) {
+      throw new KeyframeLimitError();
+    }
+    const angleByName = new Map<string, number>();
+    const live = this.livePoses[puppetId] ?? basePose(puppet);
+    let nextTrack: PuppetTrack = existingTrack
+      ? { puppetId, keyframes: existingTrack.keyframes.map((kf) => ({ ...kf, pose: clonePose(kf.pose) })) }
+      : { puppetId, keyframes: [] };
+    const addedIds: string[] = [];
+    clipboard.items.forEach((item, index) => {
+      const angles: Record<string, number> = {};
+      // 붙여넣기 대상 인형에 맞게 각도를 다시 매핑한다.
+      angleByName.clear();
+      for (const source of clipboard.sourceParts) {
+        const angle = item.pose.angles[source.id];
+        if (typeof angle === "number" && !angleByName.has(source.name)) angleByName.set(source.name, angle);
+      }
+      for (const part of puppet.parts) {
+        angles[part.id] =
+          item.pose.angles[part.id] ?? angleByName.get(part.name) ?? live.angles[part.id] ?? part.angleDeg;
+      }
+      const newId = uid("kf");
+      nextTrack = saveKeyframeDomain(
+        nextTrack,
+        times[index],
+        { root: { ...item.pose.root }, opacity: item.pose.opacity, angles },
+        item.easing,
+        newId,
+      );
+      addedIds.push(newId);
+    });
+    this.update(
+      (draft) => {
+        const idx = draft.tracks.findIndex((t) => t.puppetId === puppetId);
+        if (idx >= 0) draft.tracks[idx] = nextTrack;
+        else draft.tracks.push(nextTrack);
+      },
+      { label: `${puppet.name} 키프레임 ${times.length}개 붙여넣기`, reason: "keyframes" },
+    );
+    this.selectedKeyframeIds = addedIds;
+    this.emit({ type: "keyframes-selection" });
+    this.syncLivePoses(this.currentTime);
+    return { added: times.length, startTime };
+  }
+
+  /** 선택한 키프레임들을 한 번에 삭제한다. */
+  deleteSelectedKeyframes(): number {
+    const puppetId = this.selectedPuppetId;
+    const track = puppetId ? trackFor(this._project, puppetId) : undefined;
+    if (!puppetId || !track) return 0;
+    const selected = new Set(this.selectedKeyframes);
+    if (selected.size === 0) return 0;
+    const nextTrack = track.keyframes
+      .filter((kf) => !selected.has(kf.id))
+      .map((kf) => ({ ...kf, pose: clonePose(kf.pose) }));
+    const puppet = this._project.puppets.find((p) => p.id === puppetId);
+    this.update(
+      (draft) => {
+        const idx = draft.tracks.findIndex((t) => t.puppetId === puppetId);
+        if (idx < 0) return;
+        if (nextTrack.length === 0) draft.tracks.splice(idx, 1);
+        else draft.tracks[idx] = { puppetId, keyframes: nextTrack };
+      },
+      { label: `${puppet?.name ?? "인형"} 키프레임 ${selected.size}개 삭제`, reason: "keyframes" },
+    );
+    this.selectedKeyframeIds = [];
+    this.emit({ type: "keyframes-selection" });
+    this.syncLivePoses(this.currentTime);
+    return selected.size;
+  }
+
+  /** 선택한 인형의 모든 키프레임을 deltaSec만큼 민다. 공연 밖으로 나가면 거부한다. */
+  shiftAllKeyframes(deltaSec: number): number {
+    const puppetId = this.selectedPuppetId;
+    const puppet = puppetId ? this._project.puppets.find((p) => p.id === puppetId) : undefined;
+    const track = puppetId ? trackFor(this._project, puppetId) : undefined;
+    if (!puppetId || !puppet || !track || track.keyframes.length === 0) return 0;
+    if (!Number.isFinite(deltaSec) || deltaSec === 0) return 0;
+    const duration = this._project.durationSec;
+    const nextTimes = track.keyframes.map((kf) => roundTime(kf.timeSec + deltaSec));
+    if (nextTimes.some((t) => t < -0.0001 || t > duration + 0.0001)) {
+      throw new Error(
+        deltaSec > 0
+          ? "공연 끝을 넘는 키프레임이 생겨 전체 이동을 할 수 없어요. 이동 폭을 줄여 주세요."
+          : "0초 앞으로 나가는 키프레임이 생겨 전체 이동을 할 수 없어요. 이동 폭을 줄여 주세요.",
+      );
+    }
+    if (new Set(nextTimes).size !== nextTimes.length) {
+      throw new Error("키프레임 시각이 서로 겹쳐 전체 이동을 할 수 없어요.");
+    }
+    const nextTrack: PuppetTrack = {
+      puppetId,
+      keyframes: track.keyframes
+        .map((kf, index) => ({ ...kf, timeSec: Math.max(0, nextTimes[index]), pose: clonePose(kf.pose) }))
+        .sort((a, b) => a.timeSec - b.timeSec),
+    };
+    this.update(
+      (draft) => {
+        const idx = draft.tracks.findIndex((t) => t.puppetId === puppetId);
+        if (idx >= 0) draft.tracks[idx] = nextTrack;
+      },
+      { label: `${puppet.name} 키프레임 전체 ${deltaSec > 0 ? "+" : ""}${deltaSec}초 이동`, reason: "keyframes" },
+    );
+    this.syncLivePoses(this.currentTime);
+    return nextTrack.keyframes.length;
+  }
+
+  /** 동작 프리셋을 선택한 인형의 현재 시각부터 적용한다. */
+  applyMotionPreset(presetId: MotionPresetId): { presetKeyCount: number; replaced: number } {
+    const puppetId = this.selectedPuppetId;
+    const puppet = puppetId ? this._project.puppets.find((p) => p.id === puppetId) : undefined;
+    if (!puppetId || !puppet) throw new Error("먼저 무대에서 동작을 넣을 인형을 선택해 주세요.");
+    const track = trackFor(this._project, puppetId);
+    const result = buildPresetTrack(
+      track,
+      puppet,
+      this.livePoses[puppetId],
+      presetId,
+      this.currentTime,
+      this._project.durationSec,
+    );
+    this.update(
+      (draft) => {
+        const idx = draft.tracks.findIndex((t) => t.puppetId === puppetId);
+        if (idx >= 0) draft.tracks[idx] = result.track;
+        else draft.tracks.push(result.track);
+      },
+      { label: `${puppet.name} ${presetId} 동작 프리셋`, reason: "keyframes" },
+    );
+    this.selectedKeyframeIds = [];
+    this.syncLivePoses(this.currentTime);
+    return { presetKeyCount: result.presetKeyCount, replaced: result.replaced };
+  }
+
+  /* ───────────────────────── 소품 순서·연출 설정 ───────────────────────── */
+
+  /** 소품 그리기 순서를 바꾼다. orderedIds에 없는 소품은 원래 순서대로 뒤에 붙는다. */
+  reorderProps(orderedIds: string[]): boolean {
+    const byId = new Map(this._project.props.map((p) => [p.id, p]));
+    const ordered: Prop[] = [];
+    for (const id of orderedIds) {
+      const prop = byId.get(id);
+      if (prop && !ordered.includes(prop)) ordered.push(prop);
+    }
+    if (ordered.length === 0) return false;
+    for (const prop of this._project.props) {
+      if (!ordered.includes(prop)) ordered.push(prop);
+    }
+    const currentOrder = [...this._project.props].sort((a, b) => a.layer - b.layer).map((p) => p.id);
+    if (ordered.every((p, index) => currentOrder[index] === p.id)) return false;
+    const changed = this.update(
+      (draft) => {
+        const map = new Map(draft.props.map((p) => [p.id, p]));
+        draft.props = ordered.map((p) => map.get(p.id)!).filter(Boolean);
+        // 배열 순서(뒤 → 앞)대로 레이어 번호를 1..n으로 다시 매긴다.
+        draft.props.forEach((prop, index) => {
+          prop.layer = index + 1;
+        });
+      },
+      { label: "소품 순서 변경", reason: "props" },
+    );
+    return changed;
+  }
+
+  /** 오프닝·엔딩·페이드·BGM 설정을 바꾼다. */
+  setShowOption(patch: { intro?: IntroKind; outro?: OutroKind; fadeEdges?: boolean; bgm?: BgmKind }): boolean {
+    const changed = this.update(
+      (draft) => {
+        if (patch.intro !== undefined && INTRO_KINDS.includes(patch.intro)) draft.intro = patch.intro;
+        if (patch.outro !== undefined && OUTRO_KINDS.includes(patch.outro)) draft.outro = patch.outro;
+        if (patch.fadeEdges !== undefined) draft.fadeEdges = Boolean(patch.fadeEdges);
+        if (patch.bgm !== undefined && BGM_KINDS.includes(patch.bgm)) draft.bgm = patch.bgm;
+      },
+      { label: "연출 설정 변경", reason: "settings" },
+    );
+    return changed;
+  }
+
+  /** 카메라 줌·중심을 바꾼다. (되돌리기 가능) */
+  setCamera(patch: Partial<CameraSetting>): boolean {
+    const changed = this.update(
+      (draft) => {
+        const cam = draft.camera ?? { zoom: 1, x: 480, y: 270 };
+        draft.camera = {
+          zoom: roundTo(clamp(patch.zoom ?? cam.zoom, CAMERA_MIN_ZOOM, CAMERA_MAX_ZOOM), 3),
+          x: roundTo(clamp(patch.x ?? cam.x, 0, 960), 1),
+          y: roundTo(clamp(patch.y ?? cam.y, 0, 540), 1),
+        };
+      },
+      { label: "카메라 설정 변경", reason: "settings" },
+    );
+    return changed;
   }
 
   /* ───────────────────────── 소품·무대 세트 ───────────────────────── */

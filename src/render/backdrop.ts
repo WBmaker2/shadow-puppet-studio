@@ -10,7 +10,7 @@ type Palette = {
   floor: string;
 };
 
-const PALETTES: Record<BackgroundTone, Palette> = {
+export const BACKDROP_PALETTES: Record<BackgroundTone, Palette> = {
   warm: {
     top: "#ffe9b8",
     mid: "#ffdd97",
@@ -34,6 +34,22 @@ const PALETTES: Record<BackgroundTone, Palette> = {
     glow: "rgba(255, 240, 205, 0.8)",
     vignette: "rgba(74, 22, 36, 0.4)",
     floor: "rgba(24, 9, 24, 0.85)",
+  },
+  forest: {
+    top: "#dcf1c8",
+    mid: "#c2e3a9",
+    bottom: "#78ad6d",
+    glow: "rgba(250, 255, 228, 0.82)",
+    vignette: "rgba(16, 44, 26, 0.42)",
+    floor: "rgba(10, 24, 17, 0.86)",
+  },
+  snow: {
+    top: "#f1f5ff",
+    mid: "#e2ebfb",
+    bottom: "#adc0e0",
+    glow: "rgba(255, 255, 255, 0.88)",
+    vignette: "rgba(28, 38, 74, 0.38)",
+    floor: "rgba(16, 22, 44, 0.86)",
   },
 };
 
@@ -103,7 +119,7 @@ function getClothPattern(ctx: CanvasRenderingContext2D): CanvasPattern | null {
 
 /** 배경 그라데이션 → 중앙 램프 빛 → 막 접힘 → 천 질감 → 무대 바닥 → 비네트 */
 export function drawBackdrop(ctx: CanvasRenderingContext2D, tone: BackgroundTone): void {
-  const palette = PALETTES[tone] ?? PALETTES.warm;
+  const palette = BACKDROP_PALETTES[tone] ?? BACKDROP_PALETTES.warm;
   ctx.save();
 
   const base = ctx.createLinearGradient(0, 0, STAGE_W, STAGE_H);

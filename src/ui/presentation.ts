@@ -1,4 +1,6 @@
 import { effectPlayer } from "../audio/effects";
+import type { NarrationPlaybackItem } from "../audio/narration";
+import { clamp } from "../domain/math";
 import { formatClock } from "../domain/math";
 import {
   EXPORT_H,
@@ -10,19 +12,28 @@ import { renderFrame } from "../render/render-frame";
 import { h } from "./dom";
 import { icon } from "./icons";
 
+export type PresentationItem = { project: Project; label?: string; narration?: NarrationPlaybackItem[] };
+
 export type PresentationOptions = {
   project: Project;
   settings: Settings;
+  /** 여러 공연을 이어서 상영하는 플레이리스트 (없으면 단일 공연) */
+  items?: PresentationItem[];
+  startIndex?: number;
 };
 
 /**
  * 상영 모드: 편집 도구를 모두 숨기고 16:9 무대만 크게 보여 주는 전체 화면 다이얼로그.
  * 클릭 직후 자동 재생하며 일시정지·처음으로·반복·진행 막대·키보드 조작을 지원한다.
+ * 플레이리스트가 있으면 이전/다음 공연과 자동 다음 공연 안내, 박수 소리를 제공한다.
  */
 export function openPresentationDialog(opts: PresentationOptions): void {
-  const project = opts.project;
   const settings = opts.settings;
-  const duration = project.durationSec;
+  const playlist: PresentationItem[] = opts.items && opts.items.length > 0 ? opts.items : [{ project: opts.project }];
+  let index = clamp(Math.round(opts.startIndex ?? 0), 0, playlist.length - 1);
+  let project: Project = playlist[index].project;
+  let duration = project.durationSec;
+  const isPlaylist = playlist.length > 1;
 
   const canvas = h("canvas", {
     id: "presentation-canvas",
@@ -81,6 +92,52 @@ export function openPresentationDialog(opts: PresentationOptions): void {
     id: "presentation-loop",
     onchange: () => undefined,
   }) as HTMLInputElement;
+  const prevBtn = isPlaylist
+    ? h(
+        "button",
+        {
+          type: "button",
+          id: "presentation-prev",
+          class: "btn presentation-ghost-btn",
+          "aria-label": "이전 공연",
+          onclick: () => {
+            if (index > 0) loadItem(index - 1);
+          },
+        },
+        icon("back", 17),
+        "이전",
+      )
+    : null;
+  const nextBtn = isPlaylist
+    ? h(
+        "button",
+        {
+          type: "button",
+          id: "presentation-next",
+          class: "btn presentation-ghost-btn",
+          "aria-label": "다음 공연",
+          onclick: () => {
+            if (index < playlist.length - 1) loadItem(index + 1);
+          },
+        },
+        "다음",
+        icon("stepForward", 17),
+      )
+    : null;
+  const applauseBtn = h(
+    "button",
+    {
+      type: "button",
+      id: "presentation-applause",
+      class: "btn presentation-ghost-btn",
+      "aria-label": "박수 소리 내기",
+      title: "관객 박수 소리를 냅니다",
+      onclick: () => {
+        if (!effectPlayer.applause(settings.volume)) announce("이 브라우저에서는 박수 소리를 낼 수 없어요.");
+      },
+    },
+    "박수",
+  );
   const closeBtn = h(
     "button",
     {
@@ -93,6 +150,9 @@ export function openPresentationDialog(opts: PresentationOptions): void {
     icon("close", 18),
     "닫기",
   );
+  const titleEl = h("h1", { id: "presentation-title" }, project.title);
+  const indexEl = h("span", { class: "presentation-index", id: "presentation-index", hidden: !isPlaylist });
+  const metaEl = h("span", { class: "presentation-meta", id: "presentation-meta" }, `${duration}초 · 그림자 인형극 스튜디오`);
   const liveEl = h("div", { class: "sr-only", "aria-live": "polite", "aria-atomic": "true" });
 
   const content = h(
@@ -105,9 +165,10 @@ export function openPresentationDialog(opts: PresentationOptions): void {
         "div",
         { class: "presentation-heading" },
         h("span", { class: "presentation-kicker" }, "상영 모드"),
-        h("h1", { id: "presentation-title" }, project.title),
+        indexEl,
+        titleEl,
       ),
-      h("span", { class: "presentation-meta" }, `${duration}초 · 그림자 인형극 스튜디오`),
+      metaEl,
     ),
     h("div", { class: "presentation-stage" }, canvas),
     h(
@@ -123,6 +184,9 @@ export function openPresentationDialog(opts: PresentationOptions): void {
         loopCheckbox,
         h("span", {}, "반복 재생"),
       ),
+      prevBtn,
+      nextBtn,
+      applauseBtn,
       closeBtn,
     ),
     liveEl,
@@ -147,6 +211,7 @@ export function openPresentationDialog(opts: PresentationOptions): void {
   let currentTime = 0;
   let session = 0;
   let lastUiUpdate = 0;
+  let nextItemTimer = 0;
 
   function announce(message: string): void {
     liveEl.textContent = "";
@@ -155,12 +220,30 @@ export function openPresentationDialog(opts: PresentationOptions): void {
     }, 30);
   }
 
+  function clearNextTimer(): void {
+    if (nextItemTimer) {
+      window.clearTimeout(nextItemTimer);
+      nextItemTimer = 0;
+    }
+  }
+
+  function updateHeader(): void {
+    titleEl.textContent = project.title;
+    metaEl.textContent = `${duration}초 · 그림자 인형극 스튜디오`;
+    indexEl.textContent = isPlaylist ? `${index + 1} / ${playlist.length}` : "";
+    indexEl.hidden = !isPlaylist;
+    canvas.setAttribute("aria-label", `‘${project.title}’ 공연 상영 화면. 전체 ${duration}초.`);
+    if (prevBtn) prevBtn.toggleAttribute("disabled", index <= 0);
+    if (nextBtn) nextBtn.toggleAttribute("disabled", index >= playlist.length - 1);
+  }
+
   function paint(time: number): void {
     if (!ctx) return;
     renderFrame(project, Math.max(0, Math.min(duration, time)), ctx, {
       edit: false,
       subtitleStyle: settings.subtitleStyle,
       subtitleBgOpacity: settings.subtitleBgOpacity,
+      subtitleOutline: settings.subtitleOutline,
     });
   }
 
@@ -199,7 +282,10 @@ export function openPresentationDialog(opts: PresentationOptions): void {
           enabled: project.soundEnabled,
           volume: settings.volume,
           fromTimeSec: 0,
+          untilTimeSec: duration,
           speed: 1,
+          bgm: project.bgm,
+          narration: playlist[index].narration ?? [],
         });
         session += 1;
         const nextSession = session;
@@ -210,7 +296,15 @@ export function openPresentationDialog(opts: PresentationOptions): void {
       playing = false;
       effectPlayer.stop();
       updateUi();
-      announce("공연 상영이 끝났어요. ‘다시 재생’을 누르면 처음부터 다시 볼 수 있어요.");
+      if (index < playlist.length - 1) {
+        announce(`‘${project.title}’ 상영이 끝났어요. 잠시 뒤 다음 공연을 시작합니다.`);
+        nextItemTimer = window.setTimeout(() => {
+          nextItemTimer = 0;
+          if (!disposed && dialog.open && index < playlist.length - 1) loadItem(index + 1);
+        }, 1600);
+      } else {
+        announce("공연 상영이 끝났어요. ‘다시 재생’을 누르면 처음부터 다시 볼 수 있어요.");
+      }
       return;
     }
     currentTime = t;
@@ -223,6 +317,7 @@ export function openPresentationDialog(opts: PresentationOptions): void {
   }
 
   function playFrom(time: number): void {
+    clearNextTimer();
     const start = time >= duration - 0.02 ? 0 : Math.max(0, Math.min(duration, time));
     stopLoop();
     playing = true;
@@ -236,7 +331,10 @@ export function openPresentationDialog(opts: PresentationOptions): void {
       enabled: project.soundEnabled,
       volume: settings.volume,
       fromTimeSec: start,
+      untilTimeSec: duration,
       speed: 1,
+      bgm: project.bgm,
+      narration: playlist[index].narration ?? [],
     });
     paint(start);
     updateUi();
@@ -245,6 +343,7 @@ export function openPresentationDialog(opts: PresentationOptions): void {
 
   function pause(): void {
     if (!playing) return;
+    clearNextTimer();
     stopLoop();
     session += 1;
     playing = false;
@@ -259,6 +358,7 @@ export function openPresentationDialog(opts: PresentationOptions): void {
 
   function seek(time: number): void {
     const wasPlaying = playing;
+    clearNextTimer();
     stopLoop();
     session += 1;
     effectPlayer.stop();
@@ -270,6 +370,7 @@ export function openPresentationDialog(opts: PresentationOptions): void {
 
   function restart(): void {
     const wasPlaying = playing;
+    clearNextTimer();
     stopLoop();
     session += 1;
     effectPlayer.stop();
@@ -279,6 +380,26 @@ export function openPresentationDialog(opts: PresentationOptions): void {
     updateUi();
     if (wasPlaying) playFrom(0);
     announce("공연을 처음부터 다시 시작할 준비를 했어요.");
+  }
+
+  /** 플레이리스트의 다른 공연으로 전환한다. */
+  function loadItem(newIndex: number): void {
+    if (newIndex < 0 || newIndex >= playlist.length) return;
+    clearNextTimer();
+    stopLoop();
+    session += 1;
+    effectPlayer.stop();
+    playing = false;
+    index = newIndex;
+    project = playlist[index].project;
+    duration = project.durationSec;
+    currentTime = 0;
+    scrubber.max = String(duration);
+    updateHeader();
+    updateUi();
+    paint(0);
+    playFrom(0);
+    announce(`${project.title} 상영을 시작합니다. (${index + 1} / ${playlist.length})`);
   }
 
   function close(): void {
@@ -300,12 +421,21 @@ export function openPresentationDialog(opts: PresentationOptions): void {
       event.preventDefault();
       event.stopPropagation();
       restart();
+    } else if (isPlaylist && (event.key === "n" || event.key === "N")) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (index < playlist.length - 1) loadItem(index + 1);
+    } else if (isPlaylist && (event.key === "p" || event.key === "P")) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (index > 0) loadItem(index - 1);
     }
   }
 
   function cleanup(): void {
     if (disposed) return;
     disposed = true;
+    clearNextTimer();
     stopLoop();
     session += 1;
     effectPlayer.stop();
@@ -326,6 +456,7 @@ export function openPresentationDialog(opts: PresentationOptions): void {
 
   document.documentElement.classList.add("presentation-open");
   dialog.showModal();
+  updateHeader();
   playFrom(0);
   queueMicrotask(() => {
     if (dialog.open) playBtn.focus({ preventScroll: true });

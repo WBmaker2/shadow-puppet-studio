@@ -170,7 +170,7 @@ describe("오프라인 공유 링크 인코딩", () => {
     // 간결한 형식이지만 값이 범위를 벗어나면 검증 단계에서 거부한다.
     const invalidCompact = btoa(
       JSON.stringify({
-        v: 1,
+        v: 2,
         i: "x",
         t: "title",
         c: 1,
@@ -178,6 +178,7 @@ describe("오프라인 공유 링크 인코딩", () => {
         d: 15,
         b: 0,
         s: 1,
+        r: [0, 0, 0, 0, [1, 480, 270]],
         o: [[0, 99999, 0, 1, 0, 1]],
         p: [],
         k: [],
@@ -193,7 +194,7 @@ describe("오프라인 공유 링크 인코딩", () => {
     if (!invalid.ok) expect(invalid.error).toContain("공연 정보가 올바르지 않아요");
 
     // 지원하지 않는 버전 표시는 형식 오류로 거부한다.
-    const wrongVersion = btoa(JSON.stringify({ v: 2 })).replace(/=+$/g, "");
+    const wrongVersion = btoa(JSON.stringify({ v: 3 })).replace(/=+$/g, "");
     const wrong = await decodeSharedProject(`p.${wrongVersion}`);
     expect(wrong.ok).toBe(false);
   });

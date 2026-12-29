@@ -1,7 +1,8 @@
 import { EditorStore } from "../app/store";
 import { clamp, normalizeAngle, roundTo } from "../domain/math";
 import { clonePose, poseAt } from "../domain/pose";
-import { pickPropAt, propCornerHandles } from "../domain/prop-geometry";
+import { pickPropAt, propCornerHandles, snapPropDrag } from "../domain/prop-geometry";
+import { stageScreenToWorld } from "../render/render-frame";
 import {
   type Bounds,
   basePose,
@@ -100,6 +101,8 @@ export class StageView {
   private announce: (message: string) => void;
   private onGuidesChange?: (guides: SnapGuides | null) => void;
   private drag: DragState | null = null;
+  private loupe: HTMLCanvasElement | null = null;
+  private loupeFrame = 0;
 
   constructor(opts: StageViewOptions) {
     this.canvas = opts.canvas;
@@ -133,21 +136,90 @@ export class StageView {
       }
       this.drag = null;
     }
+    this.hideLoupe();
     this.onGuidesChange?.(null);
   }
 
+  /** 화면 좌표 → 카메라(줌·이동)를 거꾸로 적용한 무대(세계) 좌표 */
   private toDesign(event: PointerEvent): { x: number; y: number } {
     const rect = this.canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return { x: 0, y: 0 };
-    return {
-      x: ((event.clientX - rect.left) / rect.width) * STAGE_W,
-      y: ((event.clientY - rect.top) / rect.height) * STAGE_H,
-    };
+    const screenX = ((event.clientX - rect.left) / rect.width) * STAGE_W;
+    const screenY = ((event.clientY - rect.top) / rect.height) * STAGE_H;
+    return stageScreenToWorld(this.store.project, screenX, screenY);
   }
 
+  /** 손가락·마우스 1px이 무대(세계) 좌표에서 몇 단위인지 (카메라 배율 반영) */
   private designScale(): number {
     const rect = this.canvas.getBoundingClientRect();
-    return rect.width > 0 ? rect.width / STAGE_W : 1;
+    if (rect.width <= 0) return 1;
+    const cam = this.store.project.camera;
+    const zoom = cam && Number.isFinite(cam.zoom) ? Math.max(1, cam.zoom) : 1;
+    return (rect.width / STAGE_W) * zoom;
+  }
+
+  /** 터치로 관절을 끌 때 손가락 주변을 2배로 비춰 주는 돋보기 */
+  private updateLoupe(event: PointerEvent): void {
+    if (!this.loupe) {
+      const parent = this.canvas.parentElement;
+      if (!parent) return;
+      this.loupe = document.createElement("canvas");
+      this.loupe.className = "stage-loupe";
+      this.loupe.width = 144;
+      this.loupe.height = 144;
+      this.loupe.setAttribute("aria-hidden", "true");
+      parent.appendChild(this.loupe);
+    }
+    const rect = this.canvas.getBoundingClientRect();
+    const px = ((event.clientX - rect.left) / Math.max(1, rect.width)) * this.canvas.width;
+    const py = ((event.clientY - rect.top) / Math.max(1, rect.height)) * this.canvas.height;
+    if (this.loupeFrame) cancelAnimationFrame(this.loupeFrame);
+    this.loupeFrame = requestAnimationFrame(() => {
+      const loupe = this.loupe;
+      if (!loupe || this.drag?.kind !== "joint") return;
+      const lctx = loupe.getContext("2d");
+      if (!lctx) return;
+      const size = 144;
+      const srcSize = Math.min(size * 0.9, this.canvas.width);
+      lctx.clearRect(0, 0, size, size);
+      lctx.fillStyle = "#120c18";
+      lctx.fillRect(0, 0, size, size);
+      lctx.drawImage(
+        this.canvas,
+        clamp(px - srcSize / 2, 0, Math.max(0, this.canvas.width - srcSize)),
+        clamp(py - srcSize / 2, 0, Math.max(0, this.canvas.height - srcSize)),
+        srcSize,
+        srcSize,
+        0,
+        0,
+        size,
+        size,
+      );
+      lctx.strokeStyle = "rgba(255, 146, 43, 0.95)";
+      lctx.lineWidth = 2;
+      lctx.beginPath();
+      lctx.arc(size / 2, size / 2, 11, 0, Math.PI * 2);
+      lctx.stroke();
+      lctx.beginPath();
+      lctx.moveTo(size / 2 - 20, size / 2);
+      lctx.lineTo(size / 2 - 14, size / 2);
+      lctx.moveTo(size / 2 + 14, size / 2);
+      lctx.lineTo(size / 2 + 20, size / 2);
+      lctx.moveTo(size / 2, size / 2 - 20);
+      lctx.lineTo(size / 2, size / 2 - 14);
+      lctx.moveTo(size / 2, size / 2 + 14);
+      lctx.lineTo(size / 2, size / 2 + 20);
+      lctx.stroke();
+      loupe.classList.add("is-visible");
+    });
+  }
+
+  private hideLoupe(): void {
+    if (this.loupeFrame) {
+      cancelAnimationFrame(this.loupeFrame);
+      this.loupeFrame = 0;
+    }
+    this.loupe?.classList.remove("is-visible");
   }
 
   private currentPose(puppet: Puppet): PoseValue {
@@ -167,7 +239,9 @@ export class StageView {
     if (this.store.playing || this.drag) return;
     const point = this.toDesign(event);
     const scale = Math.max(0.2, this.designScale());
-    const handleRadius = Math.max(11, (event.pointerType === "touch" ? 16 : 10) / scale);
+    const touch = event.pointerType === "touch";
+    // 터치 손가락은 핸들·관절·파츠 히트 영역을 넉넉히 넓힌다.
+    const handleRadius = Math.max(touch ? 24 : 11, (touch ? 22 : 10) / scale);
     const store = this.store;
 
     // (1) 선택한 소품의 모서리 핸들 → 크기 조절
@@ -231,7 +305,7 @@ export class StageView {
     }
 
     // (3) 인형 본체 → 선택(Shift+클릭은 함께 선택) + 이동 드래그
-    const margin = 3 / scale;
+    const margin = (touch ? 9 : 3) / scale;
     const pick = pickPuppetPartAt(store.project, store.currentTime, point, store.livePoses, margin);
     if (pick) {
       const hitId = pick.puppet.id;
@@ -290,7 +364,7 @@ export class StageView {
     }
 
     // (4) 소품 본체 → 선택 + 이동 드래그
-    const prop = pickPropAt(store.project, point, 4 / scale);
+    const prop = pickPropAt(store.project, point, (touch ? 9 : 4) / scale);
     if (prop) {
       const propLabel = PROP_LABELS[prop.kind];
       store.selectProp(prop.id);
@@ -325,6 +399,7 @@ export class StageView {
       const puppet = store.project.puppets.find((p) => p.id === drag.puppetId);
       const pose = puppet ? this.currentPose(puppet) : null;
       if (!puppet || !pose) return;
+      if (event.pointerType === "touch") this.updateLoupe(event);
       let angle: number;
       try {
         angle = rotateJoint(puppet, drag.partId, point, {
@@ -404,9 +479,18 @@ export class StageView {
       const dy = point.y - drag.startPointer.y;
       if (!drag.moved && Math.hypot(dx, dy) > 2) drag.moved = true;
       if (!drag.moved) return;
+      const propNow = store.project.props.find((p) => p.id === drag.propId);
+      if (!propNow) return;
+      const snapped = snapPropDrag(
+        propNow,
+        roundTo(clamp(drag.startX + dx, 0, STAGE_W), 1),
+        roundTo(clamp(drag.startY + dy, 0, STAGE_H), 1),
+        !event.altKey,
+      );
+      this.onGuidesChange?.(snapped.guides);
       store.updateProp(
         drag.propId,
-        { x: roundTo(clamp(drag.startX + dx, 0, STAGE_W), 1), y: roundTo(clamp(drag.startY + dy, 0, STAGE_H), 1) },
+        { x: roundTo(clamp(snapped.x, 0, STAGE_W), 1), y: roundTo(clamp(snapped.y, 0, STAGE_H), 1) },
         `${drag.propLabel} 소품 이동`,
       );
       return;
@@ -424,6 +508,7 @@ export class StageView {
     const drag = this.drag;
     if (!drag || drag.pointerId !== event.pointerId) return;
     this.drag = null;
+    this.hideLoupe();
     try {
       if (this.canvas.hasPointerCapture(event.pointerId)) this.canvas.releasePointerCapture(event.pointerId);
     } catch {

@@ -1,5 +1,5 @@
 import { EditorStore, EditorEvent } from "../app/store";
-import { charLength, roundTime } from "../domain/math";
+import { charLength } from "../domain/math";
 import {
   validateSubtitleCue,
   type SubtitleCueDraft,
@@ -15,11 +15,16 @@ import {
 } from "../domain/types";
 import { clear, errorMessage, h, makeSectionsCollapsible, withFocusPreserved } from "./dom";
 import { icon } from "./icons";
+import { isNarrationRecordingSupported, type NarrationManager } from "./narration-manager";
 
 export type SubtitlePanelActions = {
   getSettings: () => Settings;
   updateSettings: (patch: Partial<Settings>) => void;
   announce: (message: string) => void;
+  /** 이 공연의 사전 녹음 내레이션 관리자 (없으면 내레이션 UI를 숨긴다) */
+  narration?: NarrationManager | null;
+  /** 자막을 SRT 파일로 내려받기 */
+  exportSrt?: () => void;
 };
 
 type ErrorTargets = {
@@ -76,17 +81,20 @@ export class SubtitlePanel {
   private store: EditorStore;
   private actions: SubtitlePanelActions;
   private unsubscribe: () => void;
+  private unsubscribeNarration: () => void;
 
   constructor(container: HTMLElement, store: EditorStore, actions: SubtitlePanelActions) {
     this.container = container;
     this.store = store;
     this.actions = actions;
     this.unsubscribe = store.subscribe(this.onStoreEvent);
+    this.unsubscribeNarration = actions.narration?.onChange(() => this.refresh()) ?? (() => undefined);
     this.refresh();
   }
 
   destroy(): void {
     this.unsubscribe();
+    this.unsubscribeNarration();
     clear(this.container);
   }
 
@@ -425,15 +433,152 @@ export class SubtitlePanel {
         h("h3", { id: "subtitle-list-title" }, "자막 트랙"),
         h("span", { class: "count-badge" }, `${subtitles.length} / ${MAX_SUBTITLES}`),
       ),
+      this.actions.exportSrt
+        ? h(
+            "div",
+            { class: "subtitle-tools" },
+            h(
+              "button",
+              {
+                type: "button",
+                id: "btn-export-srt",
+                class: `btn btn-ghost btn-xs${subtitles.length > 0 ? "" : " is-muted"}`,
+                title: "자막을 SRT 자막 파일로 내려받기",
+                onclick: () => this.actions.exportSrt?.(),
+              },
+              icon("download", 14),
+              "자막 SRT 내려받기",
+            ),
+            h(
+              "span",
+              { class: "panel-note compact" },
+              "유튜브·편집 프로그램에서 쓸 수 있는 표준 SRT 자막 파일로 저장해요.",
+            ),
+          )
+        : null,
       cueList,
       h(
         "p",
         { class: "panel-note compact" },
-        "자막은 영상에 그대로 굽히고, 이 목록의 전체 대사는 스크린리더에서도 순서대로 읽을 수 있어요. 겹치는 자막은 최대 2개까지 함께 표시됩니다.",
+        "자막은 영상에 그대로 굽히고, 이 목록의 전체 대사는 스크린리더에서도 순서대로 읽을 수 있어요. 겹치는 자막은 최대 2개까지 함께 표시됩니다. 내레이션은 이 기기의 전체 백업에만 함께 저장돼요.",
       ),
     );
 
     return h("div", { class: "panel-stack" }, styleSection, addSection, listSection);
+  }
+
+  /** 자막(장면)별 사전 녹음 내레이션 줄: 녹음/멈추기·미리듣기·삭제 */
+  private buildNarrationRow(cue: SubtitleCue): HTMLElement | null {
+    const narration = this.actions.narration;
+    if (!narration) return null;
+    const supported = isNarrationRecordingSupported();
+    if (narration.isRecording(cue.id)) {
+      const elapsed = Math.min(20, narration.recordingElapsedSec).toFixed(0);
+      return h(
+        "div",
+        { class: "cue-narration is-recording" },
+        h("span", { class: "narration-status" }, `● 녹음 중… ${elapsed}초 / 최대 20초`),
+        h(
+          "button",
+          {
+            type: "button",
+            id: `cue-narr-stop-${cue.id}`,
+            class: "btn btn-danger btn-xs",
+            onclick: () => {
+              void narration.stopRecording().then(() => {
+                if (narration.lastError) this.actions.announce(narration.lastError);
+                else this.actions.announce("내레이션을 저장했어요. ▶ 미리듣기로 확인해 보세요.");
+              });
+            },
+          },
+          icon("stop", 13),
+          "녹음 멈추기",
+        ),
+      );
+    }
+    const clip = narration.getClip(cue.id);
+    if (clip) {
+      return h(
+        "div",
+        { class: "cue-narration" },
+        h("span", { class: "narration-status" }, icon("mic", 13), `내레이션 ${clip.durationSec.toFixed(1)}초`),
+        h(
+          "button",
+          {
+            type: "button",
+            id: `cue-narr-play-${cue.id}`,
+            class: "btn btn-ghost btn-xs",
+            "aria-label": `${cue.startSec.toFixed(1)}초 자막 내레이션 미리듣기`,
+            title: "내레이션 미리듣기",
+            onclick: () => {
+              void narration.preview(cue.id, this.actions.getSettings().volume).then((played) => {
+                if (!played && narration.lastError) this.actions.announce(narration.lastError);
+              });
+            },
+          },
+          icon("play", 13),
+          "미리듣기",
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            id: `cue-narr-rec-${cue.id}`,
+            class: "btn btn-ghost btn-xs",
+            disabled: !supported,
+            "aria-label": `${cue.startSec.toFixed(1)}초 자막 내레이션 다시 녹음`,
+            title: supported ? "다시 녹음 (기존 녹음은 새 녹음으로 바뀝니다)" : "이 브라우저에서는 녹음할 수 없어요",
+            onclick: () => void this.startNarration(narration, cue.id),
+          },
+          icon("mic", 13),
+          "다시 녹음",
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            id: `cue-narr-del-${cue.id}`,
+            class: "icon-btn small danger-icon",
+            "aria-label": `${cue.startSec.toFixed(1)}초 자막 내레이션 삭제`,
+            title: "내레이션 삭제",
+            onclick: () => {
+              void narration.deleteClip(cue.id).then(() => this.actions.announce("내레이션을 삭제했어요."));
+            },
+          },
+          icon("trash", 14),
+        ),
+      );
+    }
+    return h(
+      "div",
+      { class: "cue-narration" },
+      h(
+        "button",
+        {
+          type: "button",
+          id: `cue-narr-rec-${cue.id}`,
+          class: "btn btn-ghost btn-xs",
+          disabled: !supported,
+          "aria-label": `${cue.startSec.toFixed(1)}초 자막에 내레이션 녹음`,
+          title: supported
+            ? "이 장면이 시작될 때 나올 목소리를 미리 녹음해요 (최대 20초)"
+            : "이 브라우저에서는 내레이션을 녹음할 수 없어요",
+          onclick: () => void this.startNarration(narration, cue.id),
+        },
+        icon("mic", 13),
+        "내레이션 녹음",
+      ),
+      h("span", { class: "narration-hint" }, supported ? "미리 녹음해 두면 재생·녹화·정밀 렌더에 자동으로 섞여요" : "녹음 미지원 브라우저"),
+    );
+  }
+
+  private async startNarration(narration: NarrationManager, cueId: string): Promise<void> {
+    const started = await narration.startRecording(cueId);
+    if (!started) {
+      if (narration.lastError) this.actions.announce(narration.lastError);
+      return;
+    }
+    this.actions.announce("내레이션 녹음을 시작했어요. 말을 마치면 ‘녹음 멈추기’를 누르세요. (최대 20초)");
   }
 
   private buildCueItem(cue: SubtitleCue, index: number, duration: number): HTMLElement {
@@ -584,6 +729,7 @@ export class SubtitlePanel {
         ),
       ),
       h("p", { class: "cue-text" }, cue.text),
+      this.buildNarrationRow(cue),
       h(
         "details",
         { class: "cue-edit" },

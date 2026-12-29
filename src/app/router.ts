@@ -3,6 +3,7 @@ import { normalizeTitle, uniqueTitle } from "../domain/project";
 import { decodeSharedProject, parseShareHash } from "../domain/share";
 import { MAX_PROJECTS } from "../domain/types";
 import { listProjects, putProject } from "../storage/idb";
+import { loadSavedPuppets, saveSavedPuppet } from "../storage/local";
 import { mountEditor } from "../ui/editor";
 import { mountHome } from "../ui/home";
 import { announceGlobal, errorMessage, h, clear } from "../ui/dom";
@@ -52,6 +53,20 @@ async function resolveShareImport(encoded: string): Promise<string> {
         }
       : decoded.project;
     await putProject(project);
+    // ‘내 인형 보관함도 함께’로 보낸 인형이 있으면 정원(20개)까지 합친다.
+    if (decoded.puppets.length > 0) {
+      try {
+        let saved = loadSavedPuppets();
+        for (const sharedPuppet of decoded.puppets) {
+          if (saved.length >= 20) break;
+          const nameTaken = saved.some((p) => p.name === sharedPuppet.name);
+          const toSave = nameTaken ? { ...sharedPuppet, name: uniqueTitle(sharedPuppet.name, " (공유)").slice(0, 20) } : sharedPuppet;
+          saved = saveSavedPuppet(toSave);
+        }
+      } catch {
+        // 보관함에 저장하지 못해도 공연 가져오기는 성공으로 처리한다.
+      }
+    }
     return `#/edit/${encodeURIComponent(project.id)}`;
   } catch (error) {
     setHomeFlash("error", errorMessage(error, "공유 링크를 여는 중 문제가 생겼어요. 링크를 다시 확인해 주세요."));

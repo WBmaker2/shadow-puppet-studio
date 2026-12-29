@@ -75,6 +75,12 @@ export type LessonPack = {
   objectives: string[];
   flow: GuideStep[];
   assessment: string;
+  /** 2022 개정 교육과정 연계 성취기준 (초등) — 연극·창체는 자율 편성 안내 */
+  standards: { code: string; text: string }[];
+  standardsNote?: string;
+  /** 이 수업에 맞춰 바로 시작해 볼 추천 템플릿 */
+  templateId: "sun-moon" | "simcheong-sea" | "brave-bird" | "cat-lantern" | "star-dragon" | "autumn-picnic";
+  followAlong: string;
 };
 
 /** 학년·교과별 40분 수업 팩 4종 */
@@ -98,6 +104,12 @@ export const LESSON_PACKS: LessonPack[] = [
       { minutes: 7, stage: "감상", activity: "친구의 공연에서 마음이 잘 드러난 포즈를 찾아 말해 준다.", tip: "“어떤 관절 움직임이 그 마음을 보여 주었나요?”" },
     ],
     assessment: "포즈·자막·효과음이 인물의 마음 변화를 얼마나 잘 드러내는지 루브릭의 ‘이야기 구성·관절 움직임’ 기준으로 본다.",
+    standards: [
+      { code: "4국05-01", text: "인물과 이야기의 흐름을 중심으로 작품을 감상한다." },
+      { code: "4국01-03", text: "상황에 적절한 준언어·비언어적 표현을 활용하여 듣고 말한다." },
+    ],
+    templateId: "sun-moon",
+    followAlong: "‘해와 달’ 템플릿에서 토끼가 달님에게 인사하는 장면의 팔·고개 관절을 바꾸어 기쁨과 아쉬움을 비교해 보세요.",
   },
   {
     id: "art",
@@ -118,6 +130,12 @@ export const LESSON_PACKS: LessonPack[] = [
       { minutes: 6, stage: "갤러리 감상", activity: "포스터와 짧은 공연을 돌아가며 보고, 실루엣·여백·겹침이 만든 느낌을 나눈다.", tip: "잘된 점과 한 가지 제안을 함께 말한다." },
     ],
     assessment: "인형의 조형성과 무대의 깊이, 실루엣 가독성을 루브릭의 ‘인형 조형·움직임’ 기준으로 평가한다.",
+    standards: [
+      { code: "6미02-01", text: "다양한 방법으로 아이디어를 연결하여 확장된 표현 주제로 발전시킬 수 있다." },
+      { code: "6미02-03", text: "조형 요소의 어울림을 통해 조형 원리를 이해하고 주제 표현에 연결할 수 있다." },
+    ],
+    templateId: "cat-lantern",
+    followAlong: "‘고양이와 등불’ 템플릿에서 소품 탭의 무대 세트(달빛 숲·별빛 성)를 바꾸어 빛과 그림자의 분위기를 비교해 보세요.",
   },
   {
     id: "music",
@@ -138,6 +156,12 @@ export const LESSON_PACKS: LessonPack[] = [
       { minutes: 5, stage: "소리 감상", activity: "효과음이 장면의 분위기를 어떻게 바꾸었는지 말한다.", tip: "같은 장면에 다른 효과음을 넣었을 때의 느낌을 비교한다." },
     ],
     assessment: "효과음 선택의 적절성, 시각·음량 조절, 무음과 소리의 대비를 루브릭의 ‘자막·효과음’ 기준으로 본다.",
+    standards: [
+      { code: "6음01-03", text: "소리의 어울림을 생각하며 다양한 방법으로 함께 표현한다." },
+      { code: "6음03-01", text: "느낌과 아이디어를 떠올려 여러 매체나 방법으로 자신감 있게 표현한다." },
+    ],
+    templateId: "brave-bird",
+    followAlong: "‘용감한 작은 새’ 템플릿에서 연출 탭의 배경 음악을 바꾸고, 같은 장면에 효과음을 달리 배치해 느낌을 비교해 보세요.",
   },
   {
     id: "theatre",
@@ -158,6 +182,10 @@ export const LESSON_PACKS: LessonPack[] = [
       { minutes: 6, stage: "공유·성찰", activity: "상영 후 역할별로 잘된 점과 다음 개선점을 한 가지씩 나눈다.", tip: "관찰표에 구체적으로 기록한다." },
     ],
     assessment: "협업 태도와 역할 수행, 완성도, 관객을 고려한 연출을 루브릭과 모둠 관찰표로 종합 평가한다.",
+    standards: [],
+    standardsNote: "중·고등학교 연극·창체는 학교가 교육과정을 자율 편성하므로, 성취기준 대신 역할 분담·협업 수행 기준으로 평가해요.",
+    templateId: "star-dragon",
+    followAlong: "‘별을 지키는 용’ 템플릿을 모둠별로 나누어 인형·소품·자막·소리를 맡고, 상영 플레이리스트로 이어서 발표해 보세요.",
   },
 ];
 
@@ -254,5 +282,26 @@ export const ENGLISH_KIT = {
     { title: "2. Problem", fields: ["Puppets:", "Subtitle:", "Sound:"] },
     { title: "3. Climax", fields: ["Puppets:", "Subtitle:", "Sound:"] },
     { title: "4. Ending", fields: ["Puppets:", "Subtitle:", "Sound:"] },
+  ],
+  sentenceFrames: [
+    { scene: "Beginning", frame: "Once upon a time, ______ was ______." },
+    { scene: "Problem", frame: "Suddenly, ______ happened. ______ felt worried." },
+    { scene: "Climax", frame: "______ decided to ______. With a deep breath, ______." },
+    { scene: "Ending", frame: "In the end, ______ and ______ lived ______." },
+    { scene: "Feelings", frame: "I feel ______ because ______." },
+  ],
+  wordCards: [
+    { word: "puppet", meaning: "인형" },
+    { word: "shadow", meaning: "그림자" },
+    { word: "stage", meaning: "무대" },
+    { word: "screen", meaning: "막·스크린" },
+    { word: "joint", meaning: "관절" },
+    { word: "keyframe", meaning: "키프레임" },
+    { word: "subtitle", meaning: "자막" },
+    { word: "sound effect", meaning: "효과음" },
+    { word: "narrator", meaning: "해설자" },
+    { word: "curtain", meaning: "커튼" },
+    { word: "audience", meaning: "관객" },
+    { word: "applause", meaning: "박수" },
   ],
 };

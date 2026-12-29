@@ -1,5 +1,10 @@
 import "./styles/main.css";
+import "./styles/features.css";
 import { createRouter } from "./app/router";
+import { applyDisplaySettings, loadSettings } from "./storage/local";
+
+// 저장해 둔 표시 설정(고대비·글자 크게·한영 병기)을 첫 화면부터 적용한다.
+applyDisplaySettings(loadSettings());
 
 const root = document.getElementById("app");
 if (root) {

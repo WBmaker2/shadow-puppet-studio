@@ -1,5 +1,7 @@
 import { clamp } from "../domain/math";
-import { EFFECT_LABELS, type EffectEvent, type EffectKind } from "../domain/types";
+import { EFFECT_LABELS, type BgmKind, type EffectEvent, type EffectKind } from "../domain/types";
+import { scheduleBgm } from "./bgm";
+import { scheduleNarration, type NarrationPlaybackItem } from "./narration";
 
 export const MASTER_GAIN = 0.6;
 
@@ -176,7 +178,7 @@ function trackSource(source: AudioScheduledSourceNode, active?: Set<AudioSchedul
 }
 
 function noiseSource(
-  ctx: AudioContext,
+  ctx: BaseAudioContext,
   kind: "white" | "pink",
   active?: Set<AudioScheduledSourceNode>,
 ): AudioBufferSourceNode {
@@ -186,7 +188,7 @@ function noiseSource(
   return source;
 }
 
-function scheduleDrum(ctx: AudioContext, output: AudioNode, when: number, amp: number, active?: Set<AudioScheduledSourceNode>): void {
+function scheduleDrum(ctx: BaseAudioContext, output: AudioNode, when: number, amp: number, active?: Set<AudioScheduledSourceNode>): void {
   const t = Math.max(when, ctx.currentTime);
   const osc = ctx.createOscillator();
   const gain = ctx.createGain();
@@ -213,7 +215,7 @@ function scheduleDrum(ctx: AudioContext, output: AudioNode, when: number, amp: n
   click.start(t, 0.05, 0.04);
 }
 
-function scheduleBell(ctx: AudioContext, output: AudioNode, when: number, amp: number, active?: Set<AudioScheduledSourceNode>): void {
+function scheduleBell(ctx: BaseAudioContext, output: AudioNode, when: number, amp: number, active?: Set<AudioScheduledSourceNode>): void {
   const t = Math.max(when, ctx.currentTime);
   const partials: [number, number][] = [
     [880, 0.22],
@@ -234,7 +236,7 @@ function scheduleBell(ctx: AudioContext, output: AudioNode, when: number, amp: n
   }
 }
 
-function scheduleWind(ctx: AudioContext, output: AudioNode, when: number, amp: number, active?: Set<AudioScheduledSourceNode>): void {
+function scheduleWind(ctx: BaseAudioContext, output: AudioNode, when: number, amp: number, active?: Set<AudioScheduledSourceNode>): void {
   const t = Math.max(when, ctx.currentTime);
   const noise = noiseSource(ctx, "pink", active);
   const filter = ctx.createBiquadFilter();
@@ -263,7 +265,7 @@ function scheduleWind(ctx: AudioContext, output: AudioNode, when: number, amp: n
   trackSource(lfo, active);
 }
 
-function scheduleRain(ctx: AudioContext, output: AudioNode, when: number, amp: number, active?: Set<AudioScheduledSourceNode>): void {
+function scheduleRain(ctx: BaseAudioContext, output: AudioNode, when: number, amp: number, active?: Set<AudioScheduledSourceNode>): void {
   const t = Math.max(when, ctx.currentTime);
   const noise = noiseSource(ctx, "white", active);
   const highpass = ctx.createBiquadFilter();
@@ -295,7 +297,7 @@ function scheduleRain(ctx: AudioContext, output: AudioNode, when: number, amp: n
   }
 }
 
-function scheduleBird(ctx: AudioContext, output: AudioNode, when: number, amp: number, active?: Set<AudioScheduledSourceNode>): void {
+function scheduleBird(ctx: BaseAudioContext, output: AudioNode, when: number, amp: number, active?: Set<AudioScheduledSourceNode>): void {
   const t = Math.max(when, ctx.currentTime);
   const chirps: { at: number; dur: number; f1: number; f2: number; f3: number; level: number }[] = [
     { at: 0.0, dur: 0.16, f1: 1700, f2: 2500, f3: 2200, level: 0.24 },
@@ -326,7 +328,7 @@ function scheduleBird(ctx: AudioContext, output: AudioNode, when: number, amp: n
  */
 export function scheduleEffect(
   kind: EffectKind,
-  ctx: AudioContext,
+  ctx: BaseAudioContext,
   output: AudioNode,
   when: number,
   volume: number,
@@ -353,7 +355,7 @@ export function scheduleEffect(
   }
 }
 
-export function createEffectCompressor(ctx: AudioContext, output: AudioNode): DynamicsCompressorNode {
+export function createEffectCompressor(ctx: BaseAudioContext, output: AudioNode): DynamicsCompressorNode {
   const comp = ctx.createDynamicsCompressor();
   comp.threshold.setValueAtTime(-18, ctx.currentTime);
   comp.knee.setValueAtTime(20, ctx.currentTime);
@@ -386,26 +388,41 @@ export class EffectPlayer {
   }
 
   /**
-   * 공연 재생 시작 시: fromTimeSec 이후 효과음만 현재 Web Audio 시계에 맞춰 예약한다.
-   * speed(0.5× 등)로 미리보기 속도를 늦추면 효과음 예약 간격도 같은 비율로 늘어난다.
+   * 공연 재생 시작 시: fromTimeSec 이후 효과음·합성 BGM·사전 녹음 내레이션을 현재 Web Audio 시계에 맞춰 예약한다.
+   * speed(0.5× 등)로 미리보기 속도를 늦추면 효과음·BGM 간격도 같은 비율로 늘어난다.
    */
   start(
     effects: EffectEvent[],
-    opts: { enabled: boolean; volume: number; fromTimeSec?: number; leadSec?: number; speed?: number },
+    opts: {
+      enabled: boolean;
+      volume: number;
+      fromTimeSec?: number;
+      untilTimeSec?: number;
+      leadSec?: number;
+      speed?: number;
+      bgm?: BgmKind;
+      narration?: NarrationPlaybackItem[];
+    },
   ): void {
     this.stop();
+    const from = opts.fromTimeSec ?? 0;
+    const until = opts.untilTimeSec ?? from + 30;
+    const speed = clamp(opts.speed ?? 1, 0.25, 2);
     const plan = planEffectSchedule(effects, {
       enabled: opts.enabled,
       volume: opts.volume,
-      fromTimeSec: opts.fromTimeSec ?? 0,
+      fromTimeSec: from,
+      untilTimeSec: until,
     });
-    if (plan.length === 0) return;
+    const hasBgm = opts.enabled && Boolean(opts.bgm && opts.bgm !== "none");
+    const narration = opts.narration ?? [];
+    const hasNarration = narration.length > 0 && opts.volume > 0;
+    if (plan.length === 0 && !hasBgm && !hasNarration) return;
     const ctx = this.ensureContext();
     if (!ctx || !this.comp) return;
     if (ctx.state === "suspended") {
       void ctx.resume().catch(() => undefined);
     }
-    const speed = clamp(opts.speed ?? 1, 0.25, 2);
     const base = ctx.currentTime + (opts.leadSec ?? 0.05);
     for (const planned of plan) {
       scheduleEffect(
@@ -416,6 +433,16 @@ export class EffectPlayer {
         clamp(opts.volume, 0, 1),
         this.active,
       );
+    }
+    if (hasBgm && opts.bgm) {
+      scheduleBgm(ctx, this.comp, opts.bgm, base, from, until, { volume: opts.volume, speed, active: this.active });
+    }
+    if (hasNarration) {
+      scheduleNarration(ctx, this.comp, narration, base, from, until, {
+        volume: opts.volume,
+        active: this.active,
+        speed,
+      });
     }
   }
 
@@ -429,6 +456,91 @@ export class EffectPlayer {
     }
     scheduleEffect(kind, ctx, this.comp, ctx.currentTime + 0.03, clamp(volume, 0, 1), this.active);
     return true;
+  }
+
+  /** 합성 BGM을 몇 초간 미리듣기 한다. */
+  previewBgm(kind: BgmKind, volume: number, seconds = 6): boolean {
+    this.stop();
+    if (kind === "none") return false;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.comp) return false;
+    if (ctx.state === "suspended") {
+      void ctx.resume().catch(() => undefined);
+    }
+    scheduleBgm(ctx, this.comp, kind, ctx.currentTime + 0.03, 0, seconds, { volume: clamp(volume, 0, 1), active: this.active });
+    return true;
+  }
+
+  /** 디코딩해 둔 내레이션 버퍼 하나를 미리듣기 한다. */
+  previewBuffer(buffer: AudioBuffer, volume: number): boolean {
+    this.stop();
+    const ctx = this.ensureContext();
+    if (!ctx || !this.comp) return false;
+    if (ctx.state === "suspended") {
+      void ctx.resume().catch(() => undefined);
+    }
+    scheduleNarration(ctx, this.comp, [{ startSec: 0, buffer }], ctx.currentTime + 0.03, 0, buffer.duration + 1, {
+      volume: clamp(volume, 0, 1),
+      active: this.active,
+    });
+    return true;
+  }
+
+  /** 상영 모드의 ‘박수’ 버튼: 짧은 노이즈 손뼉 소리를 여러 번 합성한다. (재생 중이어도 끊지 않음) */
+  applause(volume: number): boolean {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.comp) return false;
+    if (ctx.state === "suspended") {
+      void ctx.resume().catch(() => undefined);
+    }
+    const amp = MASTER_GAIN * clamp(volume, 0, 1);
+    if (amp <= 0) return true;
+    const base = ctx.currentTime + 0.03;
+    const rand = seededRandom(0x0c1a95);
+    const comp = this.comp;
+    for (let i = 0; i < 28; i++) {
+      const at = base + i * 0.052 + rand() * 0.03;
+      const src = ctx.createBufferSource();
+      src.buffer = getNoiseBuffer(ctx, "white");
+      const filter = ctx.createBiquadFilter();
+      filter.type = "bandpass";
+      filter.frequency.setValueAtTime(850 + rand() * 1500, at);
+      filter.Q.setValueAtTime(1.3, at);
+      const gain = ctx.createGain();
+      const peak = amp * (0.2 + rand() * 0.24);
+      gain.gain.setValueAtTime(0.0001, at);
+      gain.gain.linearRampToValueAtTime(peak, at + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0008, at + 0.085);
+      src.connect(filter).connect(gain).connect(comp);
+      src.start(at, rand() * 1.4, 0.11);
+      this.active.add(src);
+      src.onended = () => {
+        this.active.delete(src);
+        try {
+          src.disconnect();
+        } catch {
+          // 이미 끊긴 노드
+        }
+      };
+    }
+    return true;
+  }
+
+  /** 녹음한 내레이션 Blob을 Web Audio 버퍼로 디코딩한다. (재생·녹화·정밀 렌더 공용) */
+  async decodeAudioBlob(blob: Blob): Promise<AudioBuffer | null> {
+    const ctx = this.ensureContext();
+    if (!ctx) return null;
+    try {
+      const data = await blob.arrayBuffer();
+      return await ctx.decodeAudioData(data);
+    } catch {
+      return null;
+    }
+  }
+
+  /** 공유 AudioContext (내레이션 디코딩 등) */
+  getContext(): AudioContext | null {
+    return this.ensureContext();
   }
 
   stop(): void {

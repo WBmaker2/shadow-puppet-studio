@@ -1,20 +1,27 @@
-import { validateProjectPayload } from "../export/project-json";
+import { validateProjectPayload, validatePuppetInput } from "../export/project-json";
 import { uid } from "./ids";
 import {
   BACKGROUND_TONES,
+  BGM_KINDS,
   EFFECT_KINDS,
+  INTRO_KINDS,
   MAX_JSON_BYTES,
   MOTIF_KINDS,
+  OUTRO_KINDS,
   PROP_KINDS,
   type BackgroundTone,
-  type Easing,
+  type BgmKind,
   type EffectKind,
+  type Easing,
+  type IntroKind,
   type MotifKind,
+  type OutroKind,
   type PartShape,
   type PartTone,
   type PoseValue,
   type Project,
   type PropKind,
+  type Puppet,
 } from "./types";
 
 /**
@@ -25,15 +32,20 @@ export const MAX_SHARE_ENCODED_CHARS = 2200;
 
 const TONES: PartTone[] = ["ink", "deep", "soft"];
 const SHAPE_KINDS = ["circle", "ellipse", "rect", "capsule", "triangle", "line", "motif"] as const;
-const COMPACT_VERSION = 1;
+const COMPACT_VERSION = 2;
 
 export type ShareEncodeResult =
   | { ok: true; encoded: string }
   | { ok: false; reason: string };
 
 export type ShareDecodeResult =
-  | { ok: true; project: Project }
+  | { ok: true; project: Project; puppets: Puppet[] }
   | { ok: false; error: string };
+
+export type ShareEncodeOptions = {
+  /** ‘내 인형 보관함도 함께’를 켜면 보관함 인형을 링크에 담는다. */
+  puppets?: Puppet[];
+};
 
 function bytesToBase64Url(bytes: Uint8Array): string {
   let binary = "";
@@ -61,6 +73,8 @@ async function pipeBytes(bytes: Uint8Array, transform: TransformStream<Uint8Arra
 
 /* ───────────────────────── 간결한 공유용 표현 ───────────────────────── */
 
+type CompactPuppet = unknown[];
+
 function shapeToCompact(shape: PartShape): (string | number)[] {
   const kind = SHAPE_KINDS.indexOf(shape.kind);
   switch (shape.kind) {
@@ -81,8 +95,26 @@ function shapeToCompact(shape: PartShape): (string | number)[] {
   }
 }
 
+function compactPuppet(puppet: Puppet): CompactPuppet {
+  const partIndex = new Map(puppet.parts.map((part, i) => [part.id, i]));
+  return [
+    puppet.name,
+    [puppet.root.x, puppet.root.y, puppet.root.scale, puppet.root.flipX ? 1 : 0],
+    puppet.parts.map((part) => [
+      part.name,
+      part.parentId === null ? -1 : (partIndex.get(part.parentId) ?? -2),
+      part.pivot.x,
+      part.pivot.y,
+      part.angleDeg,
+      shapeToCompact(part.shape),
+      TONES.indexOf(part.tone),
+      part.flipX ? 1 : 0,
+    ]),
+  ];
+}
+
 /** 키 이름과 반복되는 id를 덜어 내 공유 링크를 짧게 만든다. (압축 전 JSON 기준 60% 이상 감소) */
-function compactProject(project: Project) {
+function compactProject(project: Project, puppets: Puppet[]) {
   const puppetIndex = new Map(project.puppets.map((p, i) => [p.id, i]));
   return {
     v: COMPACT_VERSION,
@@ -93,24 +125,15 @@ function compactProject(project: Project) {
     d: project.durationSec,
     b: BACKGROUND_TONES.indexOf(project.background),
     s: project.soundEnabled ? 1 : 0,
+    r: [
+      INTRO_KINDS.indexOf(project.intro),
+      OUTRO_KINDS.indexOf(project.outro),
+      project.fadeEdges ? 1 : 0,
+      BGM_KINDS.indexOf(project.bgm),
+      [project.camera.zoom, project.camera.x, project.camera.y],
+    ],
     o: project.props.map((p) => [PROP_KINDS.indexOf(p.kind), p.x, p.y, p.scale, p.flipX ? 1 : 0, p.layer]),
-    p: project.puppets.map((puppet) => {
-      const partIndex = new Map(puppet.parts.map((part, i) => [part.id, i]));
-      return [
-        puppet.name,
-        [puppet.root.x, puppet.root.y, puppet.root.scale, puppet.root.flipX ? 1 : 0],
-        puppet.parts.map((part) => [
-          part.name,
-          part.parentId === null ? -1 : (partIndex.get(part.parentId) ?? -2),
-          part.pivot.x,
-          part.pivot.y,
-          part.angleDeg,
-          shapeToCompact(part.shape),
-          TONES.indexOf(part.tone),
-          part.flipX ? 1 : 0,
-        ]),
-      ];
-    }),
+    p: project.puppets.map(compactPuppet),
     k: project.tracks
       .filter((track) => puppetIndex.has(track.puppetId))
       .map((track) => {
@@ -129,6 +152,7 @@ function compactProject(project: Project) {
       }),
     q: project.subtitles.map((cue) => [cue.startSec, cue.endSec, cue.text, cue.position === "top" ? 1 : 0, ...(cue.speaker ? [cue.speaker] : [])]),
     e: project.effects.map((fx) => [EFFECT_KINDS.indexOf(fx.kind), fx.timeSec]),
+    ...(puppets.length > 0 ? { h: puppets.map(compactPuppet) } : {}),
   };
 }
 
@@ -201,10 +225,45 @@ function rootFromCompact(raw: unknown) {
   };
 }
 
-/** 간결한 표현을 검증기가 이해하는 평범한 프로젝트 객체로 되돌린다. (id는 새로 발급) */
-function expandCompactProject(raw: unknown): Record<string, unknown> {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error("공유 데이터 형식이 아니에요");
-  const data = raw as Record<string, unknown>;
+/** 간결한 인형 표현을 새 id가 발급된 평범한 Puppet으로 되돌린다. */
+function expandCompactPuppet(raw: unknown): { puppet: Puppet; partIds: string[] } {
+  const arr = reqArray(raw, "인형 항목");
+  const rawParts = reqArray(arr[2], "파츠");
+  // 먼저 새 파츠 id를 모두 발급해 부모 인덱스 → 새 id로 바꿀 수 있게 한다.
+  const partIds = rawParts.map(() => uid("part"));
+  const parts = rawParts.map((rawPart, index) => {
+    const part = reqArray(rawPart, "파츠 항목");
+    const parentIndex = reqNumber(part[1], "부모 인덱스");
+    let parentId: string | null = null;
+    if (parentIndex !== -1) parentId = partIds[reqIndex(parentIndex, partIds.length, "부모 인덱스")];
+    return {
+      id: partIds[index],
+      name: reqString(part[0], "파츠 이름"),
+      parentId,
+      pivot: { x: reqNumber(part[2], "관절 x"), y: reqNumber(part[3], "관절 y") },
+      angleDeg: reqNumber(part[4], "관절 각도"),
+      shape: shapeFromCompact(part[5]),
+      tone: TONES[reqIndex(part[6], TONES.length, "파츠 톤")] as PartTone,
+      ...(reqFlag(part[7]) ? { flipX: true } : {}),
+    };
+  });
+  return {
+    puppet: {
+      id: uid("puppet"),
+      name: reqString(arr[0], "인형 이름"),
+      parts,
+      root: rootFromCompact(arr[1]),
+    },
+    partIds,
+  };
+}
+
+/** 간결한 표현을 검증기가 이해하는 평범한 프로젝트 객체 + 보관함 인형으로 되돌린다. (id는 새로 발급) */
+function expandCompact(payload: unknown): { project: Record<string, unknown>; puppets: Record<string, unknown>[] } {
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
+    throw new Error("공유 데이터 형식이 아니에요");
+  }
+  const data = payload as Record<string, unknown>;
   if (data.v !== COMPACT_VERSION) throw new Error("지원하지 않는 공유 데이터 버전이에요");
 
   const background = BACKGROUND_TONES[reqIndex(data.b, BACKGROUND_TONES.length, "배경")] as BackgroundTone;
@@ -221,38 +280,9 @@ function expandCompactProject(raw: unknown): Record<string, unknown> {
     };
   });
 
-  const puppetPartIds: string[][] = [];
-  const puppets = reqArray(data.p, "인형").map((item) => {
-    const arr = reqArray(item, "인형 항목");
-    const rawParts = reqArray(arr[2], "파츠");
-    // 먼저 새 파츠 id를 모두 발급해 부모 인덱스 → 새 id로 바꿀 수 있게 한다.
-    const partIds = rawParts.map(() => uid("part"));
-    puppetPartIds.push(partIds);
-    const parts = rawParts.map((rawPart, index) => {
-      const part = reqArray(rawPart, "파츠 항목");
-      const parentIndex = reqNumber(part[1], "부모 인덱스");
-      let parentId: string | null = null;
-      if (parentIndex !== -1) {
-        parentId = partIds[reqIndex(parentIndex, partIds.length, "부모 인덱스")];
-      }
-      return {
-        id: partIds[index],
-        name: reqString(part[0], "파츠 이름"),
-        parentId,
-        pivot: { x: reqNumber(part[2], "관절 x"), y: reqNumber(part[3], "관절 y") },
-        angleDeg: reqNumber(part[4], "관절 각도"),
-        shape: shapeFromCompact(part[5]),
-        tone: TONES[reqIndex(part[6], TONES.length, "파츠 톤")] as PartTone,
-        ...(reqFlag(part[7]) ? { flipX: true } : {}),
-      };
-    });
-    return {
-      id: uid("puppet"),
-      name: reqString(arr[0], "인형 이름"),
-      parts,
-      root: rootFromCompact(arr[1]),
-    };
-  });
+  const expandedPuppets = reqArray(data.p, "인형").map(expandCompactPuppet);
+  const puppets = expandedPuppets.map((row) => row.puppet);
+  const puppetPartIds = expandedPuppets.map((row) => row.partIds);
 
   const tracks = reqArray(data.k, "트랙").map((item) => {
     const arr = reqArray(item, "트랙 항목");
@@ -305,9 +335,25 @@ function expandCompactProject(raw: unknown): Record<string, unknown> {
     };
   });
 
-  return {
+  // 연출 필드 (v2 링크에는 항상 있고, 없으면 기본값)
+  let intro: IntroKind = "none";
+  let outro: OutroKind = "none";
+  let fadeEdges = false;
+  let bgm: BgmKind = "none";
+  let camera = { zoom: 1, x: 480, y: 270 };
+  if (data.r !== undefined) {
+    const r = reqArray(data.r, "연출");
+    intro = INTRO_KINDS[reqIndex(r[0], INTRO_KINDS.length, "오프닝")] as IntroKind;
+    outro = OUTRO_KINDS[reqIndex(r[1], OUTRO_KINDS.length, "엔딩")] as OutroKind;
+    fadeEdges = reqFlag(r[2]);
+    bgm = BGM_KINDS[reqIndex(r[3], BGM_KINDS.length, "배경 음악")] as BgmKind;
+    const cam = reqArray(r[4], "카메라");
+    camera = { zoom: reqNumber(cam[0], "카메라 배율"), x: reqNumber(cam[1], "카메라 x"), y: reqNumber(cam[2], "카메라 y") };
+  }
+
+  const project: Record<string, unknown> = {
     format: "shadow-puppet",
-    version: 1,
+    version: 2,
     id: reqString(data.i, "공연 id"),
     title: reqString(data.t, "제목"),
     createdAt: reqNumber(data.c, "만든 시각"),
@@ -320,15 +366,31 @@ function expandCompactProject(raw: unknown): Record<string, unknown> {
     subtitles,
     effects,
     soundEnabled: reqFlag(data.s),
+    intro,
+    outro,
+    fadeEdges,
+    bgm,
+    camera,
   };
+
+  const sharedPuppets: Record<string, unknown>[] = [];
+  if (data.h !== undefined) {
+    const rawPuppets = reqArray(data.h, "보관함 인형");
+    if (rawPuppets.length > 20) throw new Error("보관함 인형이 너무 많아요");
+    for (const rawPuppet of rawPuppets) {
+      const { puppet } = expandCompactPuppet(rawPuppet);
+      sharedPuppets.push(puppet as unknown as Record<string, unknown>);
+    }
+  }
+  return { project, puppets: sharedPuppets };
 }
 
 /**
  * 프로젝트를 공유 링크 해시에 담을 문자열로 압축한다.
  * 간결한 표현으로 바꾼 뒤 CompressionStream(deflate-raw)이 있으면 z., 없으면 p. 접두사를 쓴다.
  */
-export async function encodeProjectForShare(project: Project): Promise<ShareEncodeResult> {
-  const json = JSON.stringify(compactProject(project));
+export async function encodeProjectForShare(project: Project, opts: ShareEncodeOptions = {}): Promise<ShareEncodeResult> {
+  const json = JSON.stringify(compactProject(project, opts.puppets ?? []));
   const bytes = new TextEncoder().encode(json);
   const plain = `p.${bytesToBase64Url(bytes)}`;
   let encoded = plain;
@@ -350,7 +412,7 @@ export async function encodeProjectForShare(project: Project): Promise<ShareEnco
   return { ok: true, encoded };
 }
 
-/** 공유 링크의 인코딩 문자열을 검증된 Project로 복원한다. (id는 내부 요소마다 새로 발급) */
+/** 공유 링크의 인코딩 문자열을 검증된 Project(+ 함께 보낸 보관함 인형)로 복원한다. (id는 내부 요소마다 새로 발급) */
 export async function decodeSharedProject(encoded: string): Promise<ShareDecodeResult> {
   if (typeof encoded !== "string" || encoded.length < 3 || encoded.length > MAX_SHARE_ENCODED_CHARS + 100) {
     return { ok: false, error: "공유 링크가 올바르지 않아요. 링크가 잘리지 않았는지 확인해 주세요." };
@@ -378,14 +440,23 @@ export async function decodeSharedProject(encoded: string): Promise<ShareDecodeR
     } catch {
       return { ok: false, error: "공유 링크를 읽을 수 없어요. 링크가 잘렸거나 손상되었어요." };
     }
-    let expanded: Record<string, unknown>;
+    let expanded: { project: Record<string, unknown>; puppets: Record<string, unknown>[] };
     try {
-      expanded = expandCompactProject(parsed);
+      expanded = expandCompact(parsed);
     } catch {
       return { ok: false, error: "공유 링크를 읽을 수 없어요. 링크가 잘렸거나 다른 앱의 링크예요." };
     }
     try {
-      return { ok: true, project: validateProjectPayload(expanded) };
+      const project = validateProjectPayload(expanded.project);
+      const puppets: Puppet[] = [];
+      for (const rawPuppet of expanded.puppets) {
+        try {
+          puppets.push(validatePuppetInput(rawPuppet));
+        } catch {
+          // 보관함 인형 하나가 잘못돼도 공연 가져오기는 계속한다.
+        }
+      }
+      return { ok: true, project, puppets };
     } catch (error) {
       const reason = error instanceof Error ? error.message : "";
       return { ok: false, error: `공유 링크의 공연 정보가 올바르지 않아요.${reason ? ` (${reason})` : ""}` };

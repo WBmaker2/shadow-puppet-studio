@@ -1,7 +1,7 @@
 import { uid } from "./ids";
 import { isFiniteNumber } from "./math";
 
-export const LATEST_PROJECT_VERSION = 1;
+export const LATEST_PROJECT_VERSION = 2;
 
 type PlainObject = Record<string, unknown>;
 
@@ -49,11 +49,29 @@ function migrateV0ToV1(input: PlainObject): PlainObject {
   };
 }
 
+/**
+ * v1 → v2 마이그레이션.
+ * v2에서 추가된 연출 필드(오프닝·엔딩·페이드·BGM·카메라)를 기본값으로 채운다.
+ * 이미 값이 있는 필드는 그대로 두어 검증 단계에서 잘못된 값을 문장으로 거부하게 한다.
+ */
+function migrateV1ToV2(input: PlainObject): PlainObject {
+  return {
+    ...input,
+    version: 2,
+    intro: input.intro === undefined ? "none" : input.intro,
+    outro: input.outro === undefined ? "none" : input.outro,
+    fadeEdges: input.fadeEdges === undefined ? false : input.fadeEdges,
+    bgm: input.bgm === undefined ? "none" : input.bgm,
+    camera: input.camera === undefined ? { zoom: 1, x: 480, y: 270 } : input.camera,
+  };
+}
+
 type Migration = (input: PlainObject) => PlainObject;
 
 /** 버전 n → n+1 마이그레이션 레지스트리. 이후 스키마가 바뀌면 여기에 추가한다. */
 const MIGRATIONS: Record<number, Migration> = {
   0: migrateV0ToV1,
+  1: migrateV1ToV2,
 };
 
 /**

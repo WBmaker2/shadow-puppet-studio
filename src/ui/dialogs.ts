@@ -58,7 +58,6 @@ function trapTabKey(dialog: HTMLDialogElement, event: KeyboardEvent): void {
 export function openDialog(opts: OpenDialogOptions): DialogHandle {
   dialogCounter += 1;
   const titleId = `modal-title-${dialogCounter}`;
-  const dismissible = opts.dismissible !== false;
 
   const closeBtn = h(
     "button",
@@ -112,7 +111,6 @@ export function openDialog(opts: OpenDialogOptions): DialogHandle {
   document.body.appendChild(dialog);
 
   let closed = false;
-  let closeRequested = false;
 
   const finishClose = (): void => {
     if (closed) return;

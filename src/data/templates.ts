@@ -24,6 +24,8 @@ export type TemplateId =
   | "star-dragon"
   | "autumn-picnic";
 
+export type CurriculumStandard = { code: string; text: string };
+
 export type TemplateDef = {
   id: TemplateId;
   title: string;
@@ -34,6 +36,11 @@ export type TemplateDef = {
   previewTimeSec: number;
   /** 홈 첫 화면에 대표로 보여 줄지 (나머지는 템플릿 갤러리에서) */
   featured: boolean;
+  /** 갤러리 필터·수업 연계용 메타데이터 */
+  subjects: string[];
+  grades: string;
+  standards: CurriculumStandard[];
+  question: string;
   create: () => Project;
 };
 
@@ -118,7 +125,12 @@ function makeProject(args: {
     subtitles: args.subtitles,
     effects: args.effects,
     soundEnabled: true,
-    version: 1,
+    intro: "none",
+    outro: "none",
+    fadeEdges: false,
+    bgm: "none",
+    camera: { zoom: 1, x: 480, y: 270 },
+    version: 2,
   };
 }
 
@@ -701,6 +713,10 @@ export const TEMPLATE_DEFS: TemplateDef[] = [
     durationSec: 15,
     previewTimeSec: 7.8,
     featured: true,
+    subjects: ["국어", "미술"],
+    grades: "초 3~4학년",
+    standards: [ { code: "4국05-01", text: "인물과 이야기의 흐름을 중심으로 작품을 감상한다." }, { code: "4미02-01", text: "관찰과 상상으로 아이디어를 떠올려 표현 주제를 구체화할 수 있다." } ],
+    question: "토끼가 달님에게 인사할 때의 기분을 어떤 움직임과 색으로 보여 줄까요?",
     create: createSunMoon,
   },
   {
@@ -711,6 +727,10 @@ export const TEMPLATE_DEFS: TemplateDef[] = [
     durationSec: 20,
     previewTimeSec: 9.4,
     featured: true,
+    subjects: ["국어", "음악", "연극"],
+    grades: "초 3~6학년",
+    standards: [ { code: "4국05-01", text: "인물과 이야기의 흐름을 중심으로 작품을 감상한다." }, { code: "6음01-03", text: "소리의 어울림을 생각하며 다양한 방법으로 함께 표현한다." } ],
+    question: "심청이 바다로 떠나는 장면에 어떤 소리와 움직임이 어울릴까요?",
     create: createSimcheongSea,
   },
   {
@@ -721,6 +741,10 @@ export const TEMPLATE_DEFS: TemplateDef[] = [
     durationSec: 15,
     previewTimeSec: 10.6,
     featured: true,
+    subjects: ["국어", "미술"],
+    grades: "초 1~4학년",
+    standards: [ { code: "4국05-04", text: "감각적 표현에 유의하여 작품을 감상하고, 감각적 표현을 활용하여 자신의 생각이나 감정을 표현한다." }, { code: "4미02-01", text: "관찰과 상상으로 아이디어를 떠올려 표현 주제를 구체화할 수 있다." } ],
+    question: "작은 새가 바람을 이겨 내는 순간을 어떤 움직임으로 보여 줄까요?",
     create: createBraveBird,
   },
   {
@@ -731,6 +755,10 @@ export const TEMPLATE_DEFS: TemplateDef[] = [
     durationSec: 15,
     previewTimeSec: 7.4,
     featured: false,
+    subjects: ["미술", "음악", "국어"],
+    grades: "초 3~6학년",
+    standards: [ { code: "6미02-03", text: "조형 요소의 어울림을 통해 조형 원리를 이해하고 주제 표현에 연결할 수 있다." }, { code: "6음03-01", text: "느낌과 아이디어를 떠올려 여러 매체나 방법으로 자신감 있게 표현한다." } ],
+    question: "설날 밤 등불의 빛과 어둠을 어떤 색과 소리로 나타낼까요?",
     create: createCatLantern,
   },
   {
@@ -741,6 +769,10 @@ export const TEMPLATE_DEFS: TemplateDef[] = [
     durationSec: 15,
     previewTimeSec: 10.4,
     featured: false,
+    subjects: ["국어", "미술", "연극"],
+    grades: "초 5~6학년",
+    standards: [ { code: "6국05-02", text: "비유적 표현의 효과에 유의하여 작품을 감상한다." }, { code: "6미02-02", text: "디지털 매체 등 다양한 표현 재료와 용구를 탐색하여 작품 제작에 활용할 수 있다." } ],
+    question: "별을 지키는 용과 병사의 우정을 대사 없이 움직임으로 보여 준다면 어떻게 할까요?",
     create: createStarDragon,
   },
   {
@@ -751,6 +783,10 @@ export const TEMPLATE_DEFS: TemplateDef[] = [
     durationSec: 15,
     previewTimeSec: 8.2,
     featured: false,
+    subjects: ["국어", "미술"],
+    grades: "초 3~4학년",
+    standards: [ { code: "4국01-03", text: "상황에 적절한 준언어·비언어적 표현을 활용하여 듣고 말한다." }, { code: "4국05-04", text: "감각적 표현에 유의하여 작품을 감상하고, 감각적 표현을 활용하여 자신의 생각이나 감정을 표현한다." } ],
+    question: "도시락을 나눠 먹는 두 친구의 대화를 자막과 몸짓으로 어떻게 표현할까요?",
     create: createAutumnPicnic,
   },
 ];

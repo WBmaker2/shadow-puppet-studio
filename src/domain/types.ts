@@ -93,7 +93,41 @@ export type PuppetTrack = {
   keyframes: Keyframe[];
 };
 
-export type BackgroundTone = "warm" | "moon" | "sunset";
+export type BackgroundTone = "warm" | "moon" | "sunset" | "forest" | "snow";
+
+/** 오프닝 연출: 없음 / 타이틀 카드 / 커튼 열기 */
+export type IntroKind = "none" | "title" | "curtain";
+/** 엔딩 연출: 없음 / 커튼 닫기 */
+export type OutroKind = "none" | "curtain";
+/** 합성 배경 음악 */
+export type BgmKind = "none" | "calm" | "playful" | "mystery";
+/** 무대 카메라 프레이밍 (설계 좌표 기준) */
+export type CameraSetting = { zoom: number; x: number; y: number };
+
+export const CAMERA_MIN_ZOOM = 1;
+export const CAMERA_MAX_ZOOM = 1.8;
+
+export const INTRO_LABELS: Record<IntroKind, string> = {
+  none: "없음",
+  title: "타이틀 카드",
+  curtain: "커튼 열기",
+};
+
+export const OUTRO_LABELS: Record<OutroKind, string> = {
+  none: "없음",
+  curtain: "커튼 닫기",
+};
+
+export const BGM_LABELS: Record<BgmKind, string> = {
+  none: "없음",
+  calm: "잔잔한 달빛",
+  playful: "발랄한 장단",
+  mystery: "신비로운 별빛",
+};
+
+export const INTRO_KINDS: IntroKind[] = ["none", "title", "curtain"];
+export const OUTRO_KINDS: OutroKind[] = ["none", "curtain"];
+export const BGM_KINDS: BgmKind[] = ["none", "calm", "playful", "mystery"];
 
 export type PropKind =
   | "tree"
@@ -145,14 +179,22 @@ export type Project = {
   subtitles: SubtitleCue[];
   effects: EffectEvent[];
   soundEnabled: boolean;
-  version: 1;
+  /** 연출(오프닝·엔딩·페이드·BGM·카메라) — v2에서 추가 */
+  intro: IntroKind;
+  outro: OutroKind;
+  fadeEdges: boolean;
+  bgm: BgmKind;
+  camera: CameraSetting;
+  version: 2;
 };
 
 export type ProjectExport = Project & { format: "shadow-puppet" };
 
 export type SubtitleStyle = "basic" | "large";
+export type SubtitleOutline = "normal" | "strong";
 export type RecordingQuality = "standard" | "high";
 export type PlaybackRate = 0.5 | 1;
+export type ExportAspect = "landscape" | "portrait";
 
 export const RECORDING_BITRATES: Record<RecordingQuality, number> = {
   standard: 3_000_000,
@@ -174,6 +216,12 @@ export type Settings = {
   recordingQuality: RecordingQuality;
   onboardingSeen: boolean;
   playbackRate: PlaybackRate;
+  /** 마지막 전체 백업 시각 (기기 전용) */
+  lastBackupAt: number | null;
+  highContrast: boolean;
+  largeText: boolean;
+  subtitleOutline: SubtitleOutline;
+  bilingual: boolean;
 };
 
 export type OnionSkin = {
@@ -181,6 +229,21 @@ export type OnionSkin = {
   pose: PoseValue;
   alpha: number;
 };
+
+/** 자막(장면)에 미리 녹음해 둔 내레이션 클립. 이 기기의 IndexedDB에만 저장된다. */
+export type NarrationClip = {
+  /** "projectId:cueId" */
+  id: string;
+  projectId: string;
+  cueId: string;
+  blob: Blob;
+  mime: string;
+  durationSec: number;
+  createdAt: number;
+};
+
+/** 동작 프리셋 종류 */
+export type MotionPresetId = "greet" | "wave" | "nod" | "walk" | "flap" | "jump";
 
 export type SnapGuides = {
   vertical?: number | null;
@@ -213,7 +276,10 @@ export type RenderOptions = {
   showTitle?: boolean;
   subtitleStyle?: SubtitleStyle;
   subtitleBgOpacity?: number;
+  subtitleOutline?: SubtitleOutline;
   hideSubtitles?: boolean;
+  /** 연출 오버레이(커튼·타이틀·페이드)를 끄고 장면만 그린다 (포스터·썸네일용) */
+  hideDirection?: boolean;
 };
 
 export const SILHOUETTE_TONES: Record<PartTone, string> = {
@@ -232,6 +298,8 @@ export const BACKGROUND_LABELS: Record<BackgroundTone, string> = {
   warm: "따뜻한 노랑",
   moon: "달빛 파랑",
   sunset: "노을 주황",
+  forest: "초록 숲",
+  snow: "겨울 눈빛",
 };
 
 export const PROP_LABELS: Record<PropKind, string> = {
@@ -286,4 +354,4 @@ export const MOTIF_KINDS: MotifKind[] = [
   "staff",
   "boat",
 ];
-export const BACKGROUND_TONES: BackgroundTone[] = ["warm", "moon", "sunset"];
+export const BACKGROUND_TONES: BackgroundTone[] = ["warm", "moon", "sunset", "forest", "snow"];

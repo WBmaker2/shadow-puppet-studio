@@ -15,6 +15,7 @@ import {
 import {
   STAGE_H,
   STAGE_W,
+  type CameraSetting,
   type PoseValue,
   type Project,
   type Prop,
@@ -22,8 +23,35 @@ import {
   type RenderOptions,
 } from "../domain/types";
 import { drawBackdrop, drawProps } from "./backdrop";
+import { drawDirectionOverlay } from "./direction";
 import { drawPuppet } from "./puppet-draw";
 import { drawPosterTitle, drawSubtitles } from "./subtitles";
+
+const DEFAULT_CAMERA: CameraSetting = { zoom: 1, x: STAGE_W / 2, y: STAGE_H / 2 };
+
+function cameraOf(project: Project): CameraSetting {
+  const cam = project.camera;
+  if (!cam || !Number.isFinite(cam.zoom) || !Number.isFinite(cam.x) || !Number.isFinite(cam.y)) return DEFAULT_CAMERA;
+  return { zoom: clamp(cam.zoom, 1, 1.8), x: clamp(cam.x, 0, STAGE_W), y: clamp(cam.y, 0, STAGE_H) };
+}
+
+/** 카메라가 적용된 무대에서 화면(설계 960×540) 좌표 → 무대(세계) 좌표 */
+export function stageScreenToWorld(project: Project, screenX: number, screenY: number): { x: number; y: number } {
+  const cam = cameraOf(project);
+  return {
+    x: cam.x + (screenX - STAGE_W / 2) / cam.zoom,
+    y: cam.y + (screenY - STAGE_H / 2) / cam.zoom,
+  };
+}
+
+/** 무대(세계) 좌표 → 카메라가 적용된 화면(설계 960×540) 좌표 — 테스트·돌보기용 */
+export function stageWorldToScreen(project: Project, worldX: number, worldY: number): { x: number; y: number } {
+  const cam = cameraOf(project);
+  return {
+    x: (worldX - cam.x) * cam.zoom + STAGE_W / 2,
+    y: (worldY - cam.y) * cam.zoom + STAGE_H / 2,
+  };
+}
 
 const layerCache = new Map<string, HTMLCanvasElement>();
 const backdropCache = new Map<string, HTMLCanvasElement>();
@@ -112,6 +140,7 @@ export function renderFrame(
   const canvas = ctx.canvas;
   const scaleX = canvas.width / STAGE_W;
   const scaleY = canvas.height / STAGE_H;
+  const cam = cameraOf(project);
 
   ctx.save();
   ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
@@ -119,23 +148,33 @@ export function renderFrame(
   ctx.globalCompositeOperation = "source-over";
   if (supportsFilter(ctx)) ctx.filter = "none";
   ctx.clearRect(0, 0, STAGE_W, STAGE_H);
+  ctx.restore();
+
+  // ── 카메라 공간: 무대(960×540 설계 좌표)를 줌·이동해 그리고 무대 밖은 자른다 ──
+  ctx.save();
+  ctx.setTransform(
+    scaleX * cam.zoom,
+    0,
+    0,
+    scaleY * cam.zoom,
+    scaleX * (STAGE_W / 2 - cam.x * cam.zoom),
+    scaleY * (STAGE_H / 2 - cam.y * cam.zoom),
+  );
+  ctx.beginPath();
+  ctx.rect(0, 0, STAGE_W, STAGE_H);
+  ctx.clip();
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = "source-over";
+  if (supportsFilter(ctx)) ctx.filter = "none";
 
   // 1. 막·배경 (정적 레이어 캐시를 한 번에 합성)
   const backdrop = getBackdropCanvas(project.background, canvas.width, canvas.height);
-  ctx.save();
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.globalAlpha = 1;
-  ctx.drawImage(backdrop, 0, 0);
-  ctx.restore();
+  ctx.drawImage(backdrop, 0, 0, STAGE_W, STAGE_H);
 
   // 2. 소품 (뒤 → 앞, 캐시된 레이어 합성)
   const propsCanvas = getPropsCanvas(project.props, canvas.width, canvas.height);
   if (propsCanvas) {
-    ctx.save();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.globalAlpha = 1;
-    ctx.drawImage(propsCanvas, 0, 0);
-    ctx.restore();
+    ctx.drawImage(propsCanvas, 0, 0, STAGE_W, STAGE_H);
   }
 
   // 3. 인형 실루엣: 오프스크린에 모아 그린 뒤 한 번만 블러 합성한다.
@@ -170,35 +209,47 @@ export function renderFrame(
         lctx.restore();
       }
       ctx.save();
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.globalAlpha = 1;
       if (supportsFilter(ctx)) {
-        ctx.filter = `blur(${(1.2 * scaleX).toFixed(2)}px)`;
+        ctx.filter = `blur(${(1.2 * scaleX * cam.zoom).toFixed(2)}px)`;
       }
-      ctx.drawImage(layer, 0, 0);
+      ctx.drawImage(layer, 0, 0, STAGE_W, STAGE_H);
       ctx.restore();
     }
   }
 
-  // 4. 자막 (영상에 굽는다)
+  // 4. 편집 보조선·관절 핸들·소품 핸들 (미리보기·녹화·포스터·상영에서는 그리지 않음) — 카메라 공간에서 무대에 정렬
+  if (opts.edit) {
+    drawEditOverlay(ctx, project, timeSec, opts);
+  }
+  ctx.restore();
+
+  // ── 스크린 공간(카메라 영향 없음) ──
+  ctx.save();
+  ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = "source-over";
+  if (supportsFilter(ctx)) ctx.filter = "none";
+
+  // 5. 오프닝·엔딩·페이드 연출
+  if (!opts.hideDirection) {
+    drawDirectionOverlay(ctx, project, timeSec);
+  }
+
+  // 6. 자막 (영상에 굽는다 — 카메라 줌과 무관하게 화면 기준 크기 유지)
   if (!opts.hideSubtitles) {
     drawSubtitles(ctx, project.subtitles, timeSec, {
       style: opts.subtitleStyle ?? "basic",
       bgOpacity: opts.subtitleBgOpacity ?? 0.84,
+      outline: opts.subtitleOutline ?? "normal",
       topOffset: opts.showTitle ? 72 : 24,
     });
   }
 
-  // 5. 포스터 제목 배지
+  // 7. 포스터 제목 배지
   if (opts.showTitle) {
     drawPosterTitle(ctx, project.title);
   }
-
-  // 6. 편집 보조선·관절 핸들·소품 핸들 (미리보기·녹화·포스터·상영에서는 그리지 않음)
-  if (opts.edit) {
-    drawEditOverlay(ctx, project, timeSec, opts);
-  }
-
   ctx.restore();
 }
 
@@ -294,6 +345,52 @@ function drawEditOverlay(
   const puppet = primaryId ? project.puppets.find((p) => p.id === primaryId) : undefined;
   if (puppet) {
     const pose = resolvePose(project, puppet, timeSec, opts.livePoses);
+
+    // 뿌리 이동 궤적: 키프레임의 뿌리 위치를 점선으로 잇는다. (움직임 설계 보조)
+    const rootTrack = trackFor(project, puppet.id);
+    if (rootTrack && rootTrack.keyframes.length >= 2) {
+      ctx.save();
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      const drawPath = () => {
+        ctx.beginPath();
+        rootTrack.keyframes.forEach((kf, index) => {
+          const x = kf.pose.root.x;
+          const y = kf.pose.root.y;
+          if (index === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        });
+      };
+      ctx.setLineDash([6, 7]);
+      drawPath();
+      ctx.strokeStyle = "rgba(18, 12, 24, 0.55)";
+      ctx.lineWidth = 4;
+      ctx.stroke();
+      ctx.strokeStyle = "#ffe08a";
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+      ctx.setLineDash([]);
+      for (const kf of rootTrack.keyframes) {
+        ctx.beginPath();
+        ctx.arc(kf.pose.root.x, kf.pose.root.y, 4.4, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(18, 12, 24, 0.75)";
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(kf.pose.root.x, kf.pose.root.y, 2.8, 0, Math.PI * 2);
+        ctx.fillStyle = "#ffe08a";
+        ctx.fill();
+      }
+      // 현재 뿌리 위치 강조
+      ctx.beginPath();
+      ctx.arc(pose.root.x, pose.root.y, 7.5, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(18, 12, 24, 0.65)";
+      ctx.lineWidth = 4.5;
+      ctx.stroke();
+      ctx.strokeStyle = "#ffe08a";
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+      ctx.restore();
+    }
 
     // 대표로 선택한 인형 외곽 점선
     drawPuppetOutline(ctx, puppet, pose, "#ff922b", 12);

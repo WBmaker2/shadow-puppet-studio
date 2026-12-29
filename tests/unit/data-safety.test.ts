@@ -66,8 +66,11 @@ describe("스키마 마이그레이션", () => {
 
   it("version이 없는 프로젝트도 v0로 보고 변환하며, 잘못된 형식·미래 버전은 그대로 둔다", () => {
     const noVersion = migrateProjectPayload({ format: "shadow-puppet", title: "버전 없음" }) as Record<string, any>;
-    expect(noVersion.version).toBe(1);
+    expect(noVersion.version).toBe(2);
     expect(noVersion.title).toBe("버전 없음");
+    // v0 → v1 → v2 연쇄 마이그레이션으로 연출 기본값도 채워진다.
+    expect(noVersion.intro).toBe("none");
+    expect(noVersion.camera).toEqual({ zoom: 1, x: 480, y: 270 });
 
     const foreign = { format: "other", version: 0 };
     expect(migrateProjectPayload(foreign)).toBe(foreign);
@@ -97,8 +100,9 @@ describe("스키마 마이그레이션", () => {
     const parsed = parseProjectJson(JSON.stringify(v0));
     expect(parsed.ok).toBe(true);
     if (parsed.ok) {
-      expect(parsed.project.version).toBe(1);
+      expect(parsed.project.version).toBe(2);
       expect(parsed.project.soundEnabled).toBe(true);
+      expect(parsed.project.intro).toBe("none");
       expect(parsed.project.effects[0].kind).toBe("wind");
     }
   });
@@ -184,6 +188,10 @@ describe("전체 백업 생성·검증", () => {
       showOnionSkin: false,
       recordingQuality: "high",
       playbackRate: 1,
+      highContrast: false,
+      largeText: false,
+      subtitleOutline: "normal",
+      bilingual: false,
     });
   });
 

@@ -2,7 +2,11 @@ import { charLength, deepClone, isFiniteNumber } from "../domain/math";
 import { migrateProjectPayload } from "../domain/migrations";
 import {
   BACKGROUND_TONES,
+  BGM_KINDS,
+  CAMERA_MAX_ZOOM,
+  CAMERA_MIN_ZOOM,
   EFFECT_KINDS,
+  INTRO_KINDS,
   MAX_DURATION,
   MAX_EFFECTS,
   MAX_JSON_BYTES,
@@ -16,11 +20,17 @@ import {
   MAX_TITLE_CHARS,
   MIN_DURATION,
   MOTIF_KINDS,
+  OUTRO_KINDS,
   PROP_KINDS,
+  STAGE_H,
+  STAGE_W,
   type BackgroundTone,
+  type BgmKind,
   type Easing,
   type EffectEvent,
   type EffectKind,
+  type IntroKind,
+  type OutroKind,
   type Keyframe,
   type MotifKind,
   type Part,
@@ -356,8 +366,8 @@ export function validateProjectPayload(rawInput: unknown): Project {
   if (input.format !== "shadow-puppet") {
     fail("그림자 인형극 스튜디오 프로젝트 파일이 아니에요. 파일 형식을 확인해 주세요.");
   }
-  if (input.version !== 1) {
-    fail("지원하지 않는 프로젝트 버전이에요. 버전 1 파일만 불러올 수 있어요.");
+  if (input.version !== 2) {
+    fail("지원하지 않는 프로젝트 버전이에요. 버전 2 파일만 불러올 수 있어요.");
   }
 
   const id = requireId(input, "프로젝트 id");
@@ -392,6 +402,24 @@ export function validateProjectPayload(rawInput: unknown): Project {
   const effects = rawEffects.map((e) => validateEffect(e, durationSec));
   if (new Set(effects.map((e) => e.id)).size !== effects.length) fail("효과음 id가 서로 겹쳐요.");
 
+  // v2 연출 필드
+  if (typeof input.intro !== "string" || !INTRO_KINDS.includes(input.intro as IntroKind)) {
+    fail("오프닝 연출 값이 올바르지 않아요.");
+  }
+  if (typeof input.outro !== "string" || !OUTRO_KINDS.includes(input.outro as OutroKind)) {
+    fail("엔딩 연출 값이 올바르지 않아요.");
+  }
+  const fadeEdges = requireBoolean(input, "fadeEdges", "가장자리 페이드");
+  if (typeof input.bgm !== "string" || !BGM_KINDS.includes(input.bgm as BgmKind)) {
+    fail("배경 음악 값이 올바르지 않아요.");
+  }
+  const rawCamera = requireObject(input.camera, "카메라 설정");
+  const camera = {
+    zoom: requireNumber(rawCamera, "zoom", "카메라 배율", CAMERA_MIN_ZOOM, CAMERA_MAX_ZOOM),
+    x: requireNumber(rawCamera, "x", "카메라 가로 중심", 0, STAGE_W),
+    y: requireNumber(rawCamera, "y", "카메라 세로 중심", 0, STAGE_H),
+  };
+
   return {
     id,
     title,
@@ -405,7 +433,12 @@ export function validateProjectPayload(rawInput: unknown): Project {
     subtitles,
     effects,
     soundEnabled,
-    version: 1,
+    intro: input.intro as IntroKind,
+    outro: input.outro as OutroKind,
+    fadeEdges,
+    bgm: input.bgm as BgmKind,
+    camera,
+    version: 2,
   };
 }
 

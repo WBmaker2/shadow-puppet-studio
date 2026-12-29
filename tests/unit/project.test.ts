@@ -28,7 +28,13 @@ describe("프로젝트 기본값·복제", () => {
   it("새 공연은 기본 15초, 따뜻한 배경, 사람 인형 1개와 소품으로 시작한다", () => {
     const project = createEmptyProject();
     expect(project.title).toBe("새 공연");
-    expect(project.version).toBe(1);
+    expect(project.version).toBe(2);
+    // v3 연출 기본값
+    expect(project.intro).toBe("none");
+    expect(project.outro).toBe("none");
+    expect(project.fadeEdges).toBe(false);
+    expect(project.bgm).toBe("none");
+    expect(project.camera).toEqual({ zoom: 1, x: 480, y: 270 });
     expect(project.durationSec).toBe(15);
     expect(project.background).toBe("warm");
     expect(project.puppets).toHaveLength(1);
@@ -112,7 +118,7 @@ describe("프로젝트 JSON 내보내기·검증", () => {
     const json = serializeProjectJson(project);
     const parsed = JSON.parse(json);
     expect(parsed.format).toBe("shadow-puppet");
-    expect(parsed.version).toBe(1);
+    expect(parsed.version).toBe(2);
     const result = parseProjectJson(json);
     expect(result.ok).toBe(true);
     if (result.ok) {
@@ -131,10 +137,10 @@ describe("프로젝트 JSON 내보내기·검증", () => {
     expect(format.ok).toBe(false);
     if (!format.ok) expect(format.error).toContain("프로젝트 파일이 아니에요");
     const version = parseWith((p) => {
-      p.version = 2;
+      p.version = 3;
     });
     expect(version.ok).toBe(false);
-    if (!version.ok) expect(version.error).toContain("버전 1 파일만");
+    if (!version.ok) expect(version.error).toContain("버전 2 파일만");
   });
 
   it("JSON 문법 오류와 1MB 초과 파일을 거부한다", () => {

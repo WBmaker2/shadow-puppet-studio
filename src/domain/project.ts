@@ -91,7 +91,12 @@ export function createEmptyProject(options: { title?: string; background?: Backg
     subtitles: [],
     effects: [],
     soundEnabled: true,
-    version: 1,
+    intro: "none",
+    outro: "none",
+    fadeEdges: false,
+    bgm: "none",
+    camera: { zoom: 1, x: 480, y: 270 },
+    version: 2,
   };
   return project;
 }

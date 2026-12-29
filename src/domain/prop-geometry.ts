@@ -1,5 +1,8 @@
 import type { Bounds } from "./puppet";
-import type { Project, Prop, PropKind } from "./types";
+import { STAGE_CENTER_X, STAGE_FLOOR_Y, type Project, type Prop, type PropKind, type SnapGuides } from "./types";
+
+/** 소품 스냅 거리(무대 설계 좌표 기준) */
+export const PROP_SNAP_DISTANCE = 8;
 
 /** 소품 그리기 좌표(원점 = prop.x, prop.y 기준)의 로컬 경계 상자 */
 export const PROP_LOCAL_BOUNDS: Record<PropKind, Bounds> = {
@@ -56,6 +59,44 @@ export function pickPropAt(project: Project, point: { x: number; y: number }, ma
     if (hitTestProp(prop, point, margin)) return prop;
   }
   return null;
+}
+
+/**
+ * 소품을 (x, y)로 끌었을 때의 스냅 결과를 계산한다.
+ * - 소품 경계 상자의 가로 중심이 무대 중앙선(x=480) 8px 안이면 맞춘다.
+ * - 소품 경계 상자의 아래쪽이 바닥선(y=462) 8px 안이면 맞춘다.
+ * - enabled=false(Alt 키)면 스냅하지 않는다.
+ */
+export function snapPropDrag(
+  prop: Pick<Prop, "kind" | "scale" | "flipX">,
+  x: number,
+  y: number,
+  enabled = true,
+): { x: number; y: number; guides: SnapGuides | null } {
+  if (!enabled) return { x, y, guides: null };
+  const candidate: Prop = {
+    id: "snap",
+    kind: prop.kind,
+    x,
+    y,
+    scale: prop.scale,
+    flipX: prop.flipX,
+    layer: 1,
+  };
+  const bounds = propWorldBounds(candidate);
+  let nx = x;
+  let ny = y;
+  const guides: SnapGuides = {};
+  const centerX = (bounds.minX + bounds.maxX) / 2;
+  if (Math.abs(centerX - STAGE_CENTER_X) <= PROP_SNAP_DISTANCE) {
+    nx = x + (STAGE_CENTER_X - centerX);
+    guides.vertical = STAGE_CENTER_X;
+  }
+  if (Math.abs(bounds.maxY - STAGE_FLOOR_Y) <= PROP_SNAP_DISTANCE) {
+    ny = y + (STAGE_FLOOR_Y - bounds.maxY);
+    guides.horizontal = STAGE_FLOOR_Y;
+  }
+  return { x: nx, y: ny, guides: Object.keys(guides).length > 0 ? guides : null };
 }
 
 /** 소품 모서리 핸들(무대 좌표). 좌상·우상·우하·좌하 순서 */

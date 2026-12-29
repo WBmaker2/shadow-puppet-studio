@@ -9,6 +9,7 @@ import {
   trackFor,
 } from "../domain/puppet";
 import { PRESET_KEYS, PRESET_LABELS, type PresetKey } from "../data/presets";
+import { MOTION_PRESETS } from "../domain/motion-presets";
 import {
   MAX_KEYFRAMES,
   MAX_PARTS,
@@ -55,7 +56,7 @@ export class PuppetPanel {
   }
 
   private onStoreEvent = (event: EditorEvent): void => {
-    if (event.type === "selection" || event.type === "poses" || event.type === "clipboard") {
+    if (event.type === "selection" || event.type === "poses" || event.type === "clipboard" || event.type === "keyframes-selection") {
       this.refresh();
     } else if (event.type === "project") {
       if (
@@ -226,12 +227,13 @@ export class PuppetPanel {
                   type: "button",
                   id: `saved-puppet-add-${puppet.id}`,
                   class: "saved-puppet-add",
-                  "aria-label": `보관함의 ${puppet.name} 인형을 무대에 추가`,
+                  title: "무대에 추가",
                   onclick: () => this.actions.addSavedPuppet(puppet.id),
                 },
                 icon("plus", 15),
                 h("span", {}, puppet.name),
                 h("small", {}, `파츠 ${puppet.parts.length}개`),
+                h("span", { class: "sr-only" }, " — 무대에 추가"),
               ),
               h(
                 "button",
@@ -616,6 +618,51 @@ export class PuppetPanel {
         ),
       );
 
+      /* ── 4b. 동작 프리셋 ── */
+      const presetSection = h(
+        "section",
+        { class: "panel-section", "aria-labelledby": "panel-motion-title" },
+        h(
+          "div",
+          { class: "panel-section-head" },
+          h("h3", { id: "panel-motion-title" }, "동작 프리셋"),
+          h("span", { class: "count-badge" }, "현재 시각부터"),
+        ),
+        h(
+          "div",
+          { class: "motion-preset-grid", role: "group", "aria-label": "동작 프리셋" },
+          ...MOTION_PRESETS.map((preset) =>
+            h(
+              "button",
+              {
+                type: "button",
+                class: "btn btn-ghost btn-xs motion-preset-btn",
+                "data-motion-preset": preset.id,
+                "aria-label": `${preset.label} 동작 프리셋 적용. ${preset.description}`,
+                title: `${preset.description} (${preset.durationSec}초)`,
+                onclick: () => {
+                  try {
+                    const result = store.applyMotionPreset(preset.id);
+                    this.actions.announce(
+                      `‘${preset.label}’ 동작을 ${store.currentTime.toFixed(1)}초부터 넣었어요. 키프레임 ${result.presetKeyCount}개${result.replaced > 0 ? `, 겹친 키프레임 ${result.replaced}개 대체` : ""}.`,
+                    );
+                  } catch (error) {
+                    this.actions.onError(errorMessage(error));
+                  }
+                },
+              },
+              preset.label,
+            ),
+          ),
+        ),
+        h(
+          "p",
+          { class: "panel-note compact" },
+          "선택한 인형의 현재 시각부터 키프레임 묶음을 만들어요. 이름이 맞는 팔·다리·머리·날개 파츠에 자동으로 적용되고, 실행 취소로 되돌릴 수 있어요.",
+        ),
+      );
+      selectedSections.push(presetSection);
+
       /* ── 5. 키프레임 목록 ── */
       const track = trackFor(project, selectedPuppet.id);
       const keyframes = track?.keyframes ?? [];
@@ -648,6 +695,17 @@ export class PuppetPanel {
           },
         });
         const isCurrent = Math.abs(store.currentTime - kf.timeSec) <= 0.02;
+        const isSelected = store.selectedKeyframes.includes(kf.id);
+        const selectCheckbox = h("input", {
+          type: "checkbox",
+          class: "kf-select-check",
+          "data-kf-select": kf.id,
+          checked: isSelected,
+          "aria-label": `${kf.timeSec.toFixed(2)}초 키프레임 선택`,
+          onchange: () => {
+            store.toggleKeyframeSelection(kf.id);
+          },
+        });
         const easingSelect = h(
           "select",
           {
@@ -667,10 +725,11 @@ export class PuppetPanel {
         );
         return h(
           "li",
-          { class: `kf-row${isCurrent ? " is-current" : ""}` },
+          { class: `kf-row${isCurrent ? " is-current" : ""}${isSelected ? " is-selected" : ""}` },
           h(
             "div",
             { class: "kf-row-main" },
+            selectCheckbox,
             h("span", { class: "kf-row-idx", "aria-hidden": "true" }, icon("diamond", 12)),
             timeInput,
             h("span", { class: "kf-row-unit" }, "초"),
@@ -792,6 +851,114 @@ export class PuppetPanel {
               ? "복사한 포즈가 있어요. V를 누르거나 ‘포즈 붙여넣기’로 선택한 인형에 적용할 수 있어요."
               : "C로 현재 포즈를 복사해 다른 인형이나 다른 시각에 붙여넣을 수 있어요.",
           ),
+          (() => {
+            const selectedCount = store.selectedKeyframes.length;
+            const kfClipboard = store.hasKeyframeClipboard;
+            const shift = (delta: number) => {
+              try {
+                const moved = store.shiftAllKeyframes(delta);
+                if (moved > 0) this.actions.announce(`키프레임 ${moved}개를 ${delta > 0 ? "+" : ""}${delta}초 옮겼어요.`);
+              } catch (error) {
+                this.actions.onError(errorMessage(error));
+              }
+            };
+            return h(
+              "div",
+              { class: "kf-bulk", role: "group", "aria-label": "선택한 키프레임 복사·붙여넣기·전체 이동" },
+              h(
+                "div",
+                { class: "kf-bulk-row" },
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    id: "btn-kf-copy",
+                    class: `btn btn-ghost btn-xs${selectedCount > 0 ? "" : " is-muted"}`,
+                    title: "체크한 키프레임을 복사",
+                    onclick: () => {
+                      const copied = store.copySelectedKeyframes();
+                      if (copied > 0) {
+                        this.actions.announce(
+                          `키프레임 ${copied}개를 복사했어요. 다른 시각이나 인형을 골라 ‘키프레임 붙여넣기’를 누르세요.`,
+                        );
+                      } else {
+                        this.actions.announce("먼저 목록에서 복사할 키프레임을 체크해 주세요.");
+                      }
+                    },
+                  },
+                  icon("copy", 14),
+                  `복사${selectedCount > 0 ? ` (${selectedCount})` : ""}`,
+                ),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    id: "btn-kf-paste",
+                    class: `btn btn-ghost btn-xs${kfClipboard ? "" : " is-muted"}`,
+                    title: "복사한 키프레임을 현재 시각에 붙여넣기",
+                    onclick: () => {
+                      try {
+                        const result = store.pasteKeyframesToSelected();
+                        this.actions.seek(result.startTime);
+                        this.actions.announce(
+                          `복사한 키프레임 ${result.added}개를 ${result.startTime.toFixed(2)}초부터 붙여넣었어요.`,
+                        );
+                      } catch (error) {
+                        this.actions.onError(errorMessage(error));
+                      }
+                    },
+                  },
+                  icon("note", 14),
+                  "붙여넣기",
+                ),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    id: "btn-kf-delete-selected",
+                    class: `btn btn-ghost btn-xs${selectedCount > 0 ? "" : " is-muted"}`,
+                    title: "체크한 키프레임 삭제",
+                    onclick: () => {
+                      const removed = store.deleteSelectedKeyframes();
+                      if (removed > 0) this.actions.announce(`선택한 키프레임 ${removed}개를 삭제했어요.`);
+                      else this.actions.announce("먼저 삭제할 키프레임을 체크해 주세요.");
+                    },
+                  },
+                  icon("trash", 14),
+                  "선택 삭제",
+                ),
+              ),
+              h(
+                "div",
+                { class: "kf-bulk-row" },
+                h("span", { class: "kf-bulk-label" }, "전체 이동"),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    id: "btn-kf-shift-back",
+                    class: "btn btn-ghost btn-xs",
+                    "aria-label": "모든 키프레임 0.5초 앞으로",
+                    title: "모든 키프레임을 0.5초 앞으로",
+                    onclick: () => shift(-0.5),
+                  },
+                  "−0.5초",
+                ),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    id: "btn-kf-shift-fwd",
+                    class: "btn btn-ghost btn-xs",
+                    "aria-label": "모든 키프레임 0.5초 뒤로",
+                    title: "모든 키프레임을 0.5초 뒤로",
+                    onclick: () => shift(0.5),
+                  },
+                  "+0.5초",
+                ),
+              ),
+            );
+          })(),
           keyframes.length === 0
             ? h(
                 "p",

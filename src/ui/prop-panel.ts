@@ -143,11 +143,30 @@ export class PropPanel {
       h(
         "p",
         { class: "panel-note compact" },
-        "소품은 인형 뒤쪽에 그려집니다. 무대에서 소품을 직접 끌어 옮기고, 선택한 소품의 모서리 핸들을 끌면 크기를 조절할 수 있어요.",
+        "소품은 인형 뒤쪽에 그려집니다. 무대에서 직접 끌어 옮기고 모서리 핸들로 크기를 조절하며, 목록에서 ⋮⋮ 손잡이를 끌어 앞뒤 순서를 바꿀 수 있어요.",
       ),
     );
 
     const frontFirst = [...sortedAsc].reverse();
+    let draggedPropId: string | null = null;
+    const applyPropDrop = (draggedId: string, targetId: string) => {
+      if (draggedId === targetId) return;
+      const ascending = [...store.project.props].sort((a, b) => a.layer - b.layer).map((p) => p.id);
+      const draggedIndex = ascending.indexOf(draggedId);
+      if (draggedIndex < 0 || !ascending.includes(targetId)) return;
+      const reduced = ascending.filter((id) => id !== draggedId);
+      const targetIndex = reduced.indexOf(targetId);
+      reduced.splice(targetIndex + 1, 0, draggedId);
+      if (store.reorderProps(reduced)) {
+        const targetProp = store.project.props.find((p) => p.id === targetId);
+        const moved = store.project.props.find((p) => p.id === draggedId);
+        if (moved && targetProp) {
+          this.actions.announce(
+            `${this.propName(moved, store.project.props)} 소품을 ${this.propName(targetProp, store.project.props)} 앞으로 옮겼어요.`,
+          );
+        }
+      }
+    };
     const propList = props.length === 0
       ? h("p", { class: "panel-note" }, "아직 소품이 없어요. 달·해·나무·집 등을 더해 무대 분위기를 만들어 보세요.")
       : h(
@@ -158,7 +177,38 @@ export class PropPanel {
             const name = this.propName(prop, sortedAsc);
             return h(
               "li",
-              {},
+              {
+                class: "prop-row",
+                draggable: "true",
+                "data-prop-row": prop.id,
+                ondragstart: (event: DragEvent) => {
+                  draggedPropId = prop.id;
+                  event.dataTransfer?.setData("text/plain", prop.id);
+                  if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
+                  (event.currentTarget as HTMLElement).classList.add("is-dragging");
+                },
+                ondragover: (event: DragEvent) => {
+                  if (!draggedPropId || draggedPropId === prop.id) return;
+                  event.preventDefault();
+                  if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+                  (event.currentTarget as HTMLElement).classList.add("is-drag-over");
+                },
+                ondragleave: (event: DragEvent) => {
+                  (event.currentTarget as HTMLElement).classList.remove("is-drag-over");
+                },
+                ondrop: (event: DragEvent) => {
+                  event.preventDefault();
+                  (event.currentTarget as HTMLElement).classList.remove("is-drag-over");
+                  const id = draggedPropId ?? event.dataTransfer?.getData("text/plain") ?? "";
+                  draggedPropId = null;
+                  applyPropDrop(id, prop.id);
+                },
+                ondragend: (event: DragEvent) => {
+                  draggedPropId = null;
+                  (event.currentTarget as HTMLElement).classList.remove("is-dragging", "is-drag-over");
+                },
+              },
+              h("span", { class: "prop-drag-handle", "aria-hidden": "true", title: "끌어서 순서 바꾸기" }, "⋮⋮"),
               h(
                 "button",
                 {

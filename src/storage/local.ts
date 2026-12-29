@@ -21,6 +21,11 @@ export const DEFAULT_SETTINGS: Settings = {
   recordingQuality: "high",
   onboardingSeen: false,
   playbackRate: 1,
+  lastBackupAt: null,
+  highContrast: false,
+  largeText: false,
+  subtitleOutline: "normal",
+  bilingual: false,
 };
 
 export class SavedPuppetLimitError extends Error {
@@ -60,6 +65,13 @@ function sanitizeSettings(raw: unknown): Settings {
     ? obj.onboardingSeen
     : DEFAULT_SETTINGS.onboardingSeen;
   const playbackRate = obj.playbackRate === 0.5 ? 0.5 : 1;
+  const lastBackupAt = typeof obj.lastBackupAt === "number" && Number.isFinite(obj.lastBackupAt) && obj.lastBackupAt > 0
+    ? obj.lastBackupAt
+    : null;
+  const highContrast = typeof obj.highContrast === "boolean" ? obj.highContrast : DEFAULT_SETTINGS.highContrast;
+  const largeText = typeof obj.largeText === "boolean" ? obj.largeText : DEFAULT_SETTINGS.largeText;
+  const subtitleOutline = obj.subtitleOutline === "strong" ? "strong" : "normal";
+  const bilingual = typeof obj.bilingual === "boolean" ? obj.bilingual : DEFAULT_SETTINGS.bilingual;
   return {
     volume,
     defaultSoundEnabled,
@@ -70,7 +82,21 @@ function sanitizeSettings(raw: unknown): Settings {
     recordingQuality,
     onboardingSeen,
     playbackRate,
+    lastBackupAt,
+    highContrast,
+    largeText,
+    subtitleOutline,
+    bilingual,
   };
+}
+
+/** 접근성·표시 설정을 html 클래스에 반영한다. (고대비·글자 크게·한영 병기) */
+export function applyDisplaySettings(settings: Pick<Settings, "highContrast" | "largeText" | "bilingual">): void {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  root.classList.toggle("high-contrast", settings.highContrast);
+  root.classList.toggle("text-large", settings.largeText);
+  root.classList.toggle("bilingual", settings.bilingual);
 }
 
 export function loadSettings(): Settings {
@@ -90,6 +116,7 @@ export function saveSettings(patch: Partial<Settings>): Settings {
   } catch {
     // 저장 실패해도 현재 세션의 설정 값은 유지한다.
   }
+  applyDisplaySettings(merged);
   return merged;
 }
 

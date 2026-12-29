@@ -4,16 +4,19 @@ import { uniquePuppetName, uniqueTitle } from "../domain/project";
 import {
   MAX_PROJECTS,
   MAX_SAVED_PUPPETS,
+  type NarrationClip,
   type Project,
   type Puppet,
   type RecordingQuality,
   type Settings,
+  type SubtitleOutline,
   type SubtitleStyle,
 } from "../domain/types";
 import { dateStamp } from "./download";
 import { validateProjectPayload, validatePuppetInput } from "./project-json";
 
 export const MAX_BACKUP_BYTES = 5_000_000;
+export const MAX_BACKUP_NARRATION_CLIPS = 60;
 export const BACKUP_FORMAT = "shadow-puppet-backup";
 export const BACKUP_VERSION = 1;
 
@@ -26,7 +29,21 @@ export type BackupSettings = Pick<
   | "showOnionSkin"
   | "recordingQuality"
   | "playbackRate"
+  | "highContrast"
+  | "largeText"
+  | "subtitleOutline"
+  | "bilingual"
 >;
+
+/** 백업 파일에 담기는 내레이션 클립 (오디오를 base64로) */
+export type BackupNarrationClip = {
+  projectId: string;
+  cueId: string;
+  mime: string;
+  durationSec: number;
+  createdAt: number;
+  dataBase64: string;
+};
 
 export type BackupPayload = {
   format: typeof BACKUP_FORMAT;
@@ -35,6 +52,8 @@ export type BackupPayload = {
   projects: Project[];
   puppets: Puppet[];
   settings: BackupSettings;
+  /** 사전 녹음 내레이션 (없는 백업 파일도 허용) */
+  narration: BackupNarrationClip[];
 };
 
 export type BackupParseResult =
@@ -50,10 +69,19 @@ export function backupSettingsFrom(settings: Settings): BackupSettings {
     showOnionSkin: settings.showOnionSkin,
     recordingQuality: settings.recordingQuality,
     playbackRate: settings.playbackRate === 0.5 ? 0.5 : 1,
+    highContrast: Boolean(settings.highContrast),
+    largeText: Boolean(settings.largeText),
+    subtitleOutline: settings.subtitleOutline === "strong" ? "strong" : "normal",
+    bilingual: Boolean(settings.bilingual),
   };
 }
 
-export function createBackupPayload(projects: Project[], puppets: Puppet[], settings: Settings): BackupPayload {
+export function createBackupPayload(
+  projects: Project[],
+  puppets: Puppet[],
+  settings: Settings,
+  narration: BackupNarrationClip[] = [],
+): BackupPayload {
   return {
     format: BACKUP_FORMAT,
     version: BACKUP_VERSION,
@@ -61,6 +89,7 @@ export function createBackupPayload(projects: Project[], puppets: Puppet[], sett
     projects: deepClone(projects),
     puppets: deepClone(puppets),
     settings: backupSettingsFrom(settings),
+    narration: deepClone(narration),
   };
 }
 
@@ -76,6 +105,7 @@ function sanitizeBackupSettings(raw: unknown): BackupSettings {
   const obj = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
   const subtitleStyle: SubtitleStyle = obj.subtitleStyle === "large" ? "large" : "basic";
   const recordingQuality: RecordingQuality = obj.recordingQuality === "standard" ? "standard" : "high";
+  const subtitleOutline: SubtitleOutline = obj.subtitleOutline === "strong" ? "strong" : "normal";
   return {
     volume: isFiniteNumber(obj.volume) ? clamp(obj.volume, 0, 1) : 0.8,
     defaultSoundEnabled: typeof obj.defaultSoundEnabled === "boolean" ? obj.defaultSoundEnabled : true,
@@ -84,6 +114,10 @@ function sanitizeBackupSettings(raw: unknown): BackupSettings {
     showOnionSkin: typeof obj.showOnionSkin === "boolean" ? obj.showOnionSkin : false,
     recordingQuality,
     playbackRate: obj.playbackRate === 0.5 ? 0.5 : 1,
+    highContrast: typeof obj.highContrast === "boolean" ? obj.highContrast : false,
+    largeText: typeof obj.largeText === "boolean" ? obj.largeText : false,
+    subtitleOutline,
+    bilingual: typeof obj.bilingual === "boolean" ? obj.bilingual : false,
   };
 }
 
@@ -123,6 +157,7 @@ export function parseBackupJson(text: string): BackupParseResult {
   }
   const projects: Project[] = [];
   const restoredPuppets: Puppet[] = [];
+  const narration: BackupNarrationClip[] = [];
   try {
     for (const rawProject of obj.projects) {
       // 백업 안의 프로젝트는 저장 형식(Project)이므로 검증기가 기대하는 format을 붙여 변환한다.
@@ -139,6 +174,50 @@ export function parseBackupJson(text: string): BackupParseResult {
     if (new Set(restoredPuppets.map((p) => p.id)).size !== restoredPuppets.length) {
       return { ok: false, error: "백업 안에 같은 id의 내 인형이 두 번 들어 있어요." };
     }
+    if (obj.narration !== undefined) {
+      if (!Array.isArray(obj.narration)) {
+        return { ok: false, error: "백업 파일의 내레이션 목록이 올바르지 않아요." };
+      }
+      if (obj.narration.length > MAX_BACKUP_NARRATION_CLIPS) {
+        return { ok: false, error: `백업에 내레이션이 ${MAX_BACKUP_NARRATION_CLIPS}개를 넘어 복원할 수 없어요.` };
+      }
+      for (const rawClip of obj.narration) {
+        if (typeof rawClip !== "object" || rawClip === null || Array.isArray(rawClip)) {
+          return { ok: false, error: "백업 파일에 잘못된 내레이션 항목이 있어요." };
+        }
+        const item = rawClip as Record<string, unknown>;
+        const projectId = typeof item.projectId === "string" ? item.projectId : "";
+        const cueId = typeof item.cueId === "string" ? item.cueId : "";
+        const mime = typeof item.mime === "string" ? item.mime : "";
+        const dataBase64 = typeof item.dataBase64 === "string" ? item.dataBase64 : "";
+        if (
+          !projectId ||
+          projectId.length > 80 ||
+          !cueId ||
+          cueId.length > 80 ||
+          // MediaRecorder는 'audio/webm;codecs=opus'처럼 코덱 매개변수를 붙이기도 한다.
+          !/^audio\/[a-z0-9.+-]+(?:;\s*[a-z0-9.+-]+=[a-z0-9.+-]+)*$/i.test(mime) ||
+          mime.length > 60 ||
+          !isFiniteNumber(item.durationSec) ||
+          item.durationSec < 0.05 ||
+          item.durationSec > 30 ||
+          !isFiniteNumber(item.createdAt) ||
+          dataBase64.length === 0 ||
+          dataBase64.length > 2_800_000 ||
+          !/^[A-Za-z0-9+/]+={0,2}$/.test(dataBase64)
+        ) {
+          return { ok: false, error: "백업 파일에 잘못된 내레이션 항목이 있어요." };
+        }
+        narration.push({
+          projectId,
+          cueId,
+          mime,
+          durationSec: item.durationSec,
+          createdAt: item.createdAt,
+          dataBase64,
+        });
+      }
+    }
   } catch (error) {
     const reason = error instanceof Error ? error.message : "내용을 확인할 수 없어요.";
     return { ok: false, error: `백업 파일에 잘못된 공연이나 인형이 있어요. (${reason})` };
@@ -152,8 +231,79 @@ export function parseBackupJson(text: string): BackupParseResult {
       projects,
       puppets: restoredPuppets,
       settings: sanitizeBackupSettings(obj.settings),
+      narration,
     },
   };
+}
+
+/* ───────────────────────── 내레이션 base64 변환 ───────────────────────── */
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(text: string): Uint8Array {
+  const binary = atob(text);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+/** IndexedDB의 내레이션 클립을 백업용 base64 항목으로 바꾼다. */
+export async function encodeBackupNarration(
+  clips: NarrationClip[],
+  allowedProjectIds?: Set<string>,
+): Promise<BackupNarrationClip[]> {
+  const out: BackupNarrationClip[] = [];
+  for (const clip of clips) {
+    if (allowedProjectIds && !allowedProjectIds.has(clip.projectId)) continue;
+    const buffer = new Uint8Array(await clip.blob.arrayBuffer());
+    out.push({
+      projectId: clip.projectId,
+      cueId: clip.cueId,
+      mime: clip.mime,
+      durationSec: Math.round(clip.durationSec * 100) / 100,
+      createdAt: clip.createdAt,
+      dataBase64: bytesToBase64(buffer),
+    });
+  }
+  return out;
+}
+
+/**
+ * 백업의 base64 내레이션을 Blob 클립으로 되돌린다.
+ * idMap은 백업의 프로젝트 id → 이 기기에 저장될 프로젝트 id (합치기에서 id가 바뀐 경우 대비).
+ */
+export function decodeBackupNarration(
+  entries: BackupNarrationClip[],
+  idMap: Map<string, string>,
+): NarrationClip[] {
+  const clips: NarrationClip[] = [];
+  for (const entry of entries) {
+    const projectId = idMap.get(entry.projectId);
+    if (!projectId) continue;
+    let bytes: Uint8Array;
+    try {
+      bytes = base64ToBytes(entry.dataBase64);
+    } catch {
+      continue;
+    }
+    clips.push({
+      id: `${projectId}:${entry.cueId}`,
+      projectId,
+      cueId: entry.cueId,
+      blob: new Blob([new Uint8Array(bytes)], { type: entry.mime }),
+      mime: entry.mime,
+      durationSec: entry.durationSec,
+      createdAt: entry.createdAt,
+    });
+  }
+  return clips;
 }
 
 export type RestorePlan = {
@@ -163,6 +313,8 @@ export type RestorePlan = {
   skippedProjects: number;
   addedPuppets: number;
   skippedPuppets: number;
+  /** 백업 프로젝트 id → 이 기기의 프로젝트 id (건너뛴 공연은 없음) */
+  idMap: Map<string, string>;
 };
 
 /**
@@ -176,7 +328,9 @@ export function planBackupRestore(
   existingPuppets: Puppet[],
   mode: "merge" | "replace",
 ): RestorePlan {
+  const idMap = new Map<string, string>();
   if (mode === "replace") {
+    for (const project of backup.projects) idMap.set(project.id, project.id);
     return {
       projects: deepClone(backup.projects),
       puppets: deepClone(backup.puppets),
@@ -184,6 +338,7 @@ export function planBackupRestore(
       skippedProjects: 0,
       addedPuppets: backup.puppets.length,
       skippedPuppets: 0,
+      idMap,
     };
   }
   const projects = deepClone(existingProjects);
@@ -196,11 +351,13 @@ export function planBackupRestore(
       skippedProjects += 1;
       continue;
     }
+    const originalId = incoming.id;
     const copy = deepClone(incoming);
     if (usedIds.has(copy.id)) {
       copy.id = uid("project");
       copy.title = uniqueTitle(copy.title, " (가져옴)");
     }
+    idMap.set(originalId, copy.id);
     usedIds.add(copy.id);
     copy.updatedAt = now;
     projects.push(copy);
@@ -224,5 +381,5 @@ export function planBackupRestore(
     addedPuppets += 1;
   }
 
-  return { projects, puppets, addedProjects, skippedProjects, addedPuppets, skippedPuppets };
+  return { projects, puppets, addedProjects, skippedProjects, addedPuppets, skippedPuppets, idMap };
 }
