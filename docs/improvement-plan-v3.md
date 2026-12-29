@@ -101,7 +101,7 @@
 - [x] 도메인( `src/domain` ) 커버리지 80% 이상
 - [x] `npm run build` + `npm run check:budget` 통과(초기 gzip 170KB 이하, 외부 URL 0)
 - [x] ego lite 실제 확인: 정밀 렌더(가로 WebM을 ffprobe로 30fps·Opus 확인), 세로 렌더, 내레이션 녹음·합성, 동작 프리셋, 키프레임 복사·루프, 소품 스냅·순서, 연출(커튼·타이틀·페이드·BGM·카메라), SRT, 포스터 3종, 스냅샷·휴지통·선택 백업·폴더 저장, 상영 플레이리스트, 갤러리 필터, 관찰표 저장·인쇄, 교사 둘러보기, English Kit, 한·영 병기, 고대비·글자 크게, 320px(더보기 메뉴·넘침 0), axe 위반 0 — 단, 폴더 바로 저장은 지원 브라우저에서 버튼·감지만 확인했고 운영체제 폴더 선택 대화상자는 자동화하지 않았음
-- [ ] Playwright E2E(Chromium·Firefox·WebKit) + axe 통과, Lighthouse 접근성 0.9 이상 (명세는 준비됨 · GitHub Actions 실행 전)
+- [x] Playwright E2E(Chromium·Firefox·WebKit) + axe 통과, Lighthouse 접근성 0.9 이상 (GitHub Actions 통과)
 - [x] `docs/UPDATELOG.md`(같은 날짜 섹션에 추가), `CHANGELOG.md`, `README.md`, `docs/teacher-guide.md`, 이 문서 결과 갱신
 
 ## 5. 범위에서 제외·명시하는 것
@@ -115,7 +115,7 @@
 
 ## 6. 구현 결과 (2026-12-29 · v3.0.0)
 
-계획한 항목을 모두 구현했습니다. 프로젝트 형식은 v2로 올렸고 `domain/migrations.ts`에서 v0→v1→v2 연쇄 변환됩니다. 실제 구현에서 계획과 달라진 이름·방식은 아래와 같습니다.
+계획한 항목을 모두 구현해 GitHub Pages에 배포했습니다(https://wbmaker2.github.io/shadow-puppet-studio/). 프로젝트 형식은 v2로 올렸고 `domain/migrations.ts`에서 v0→v1→v2 연쇄 변환됩니다. 실제 구현에서 계획과 달라진 이름·방식은 아래와 같습니다.
 
 - 템플릿·수업 팩 메타데이터 필드는 `standards`(성취기준 코드·문장), `standardsNote`, `templateId`, `followAlong`을 사용했습니다. 연극·창체 팩은 특정 교과 성취기준 대신 자율 편성 안내를 둡니다.
 - 내레이션은 IndexedDB `narration` 저장소에 `projectId:cueId` 키로 보관하고, 전체 백업에 base64로 담습니다. MediaRecorder가 붙이는 `audio/webm;codecs=opus` 형식 표시를 백업 검증이 받아들이도록 보완했습니다.
@@ -142,7 +142,7 @@
 | 상영 플레이리스트 | 공연 2개 추가 → 1 / 2 → 다음 → 2 / 2 → 이전, 박수 버튼 확인 |
 | 설정·모바일 | 고대비·글자 크게·한·영 병기 클래스 적용, 320px에서 홈·편집기·연출 패널·갤러리·공유 모달 가로 넘침 0, 상단 ‘더보기’ 메뉴 6개 버튼 44px |
 | axe 접근성 | 홈·갤러리·가이드·둘러보기·플레이리스트·편집기(키프레임 1개)·연출 탭·설정·공유·포스터·녹화 심각/치명 위반 0건 |
-| Playwright E2E · Lighthouse | 명세(`round3.spec.ts`, 기존 명세 v3 대응, `a11y.spec.ts` 확장)는 준비됨. 커밋·푸시 전이라 GitHub Actions에서는 아직 실행하지 않음 |
+| Playwright E2E · Lighthouse | GitHub Actions에서 Chromium·Firefox·WebKit 3개 브라우저 E2E(axe 포함)와 Lighthouse 검사 모두 통과, GitHub Pages 배포 완료 |
 
 ### 알려진 한계
 

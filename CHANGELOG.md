@@ -4,7 +4,7 @@
 
 ## 3.0.0 — 2026-12-29
 
-프로젝트 형식 v2(예전 파일 자동 변환). 3차 개선 계획 `docs/improvement-plan-v3.md`의 항목을 모두 구현했습니다.
+프로젝트 형식 v2(예전 파일 자동 변환). 3차 개선 계획 `docs/improvement-plan-v3.md`의 항목을 모두 구현하고 GitHub Pages에 배포했습니다: https://wbmaker2.github.io/shadow-puppet-studio/
 
 ### 표현과 연출
 - 자막(장면)마다 미리 녹음하는 **내레이션**(최대 20초, 공연당 80초)과 미리듣기·삭제.
