@@ -379,9 +379,13 @@ export async function mountHome(root: HTMLElement, ctx: HomeContext): Promise<()
       if (!savedToFolder) downloadBlob(new Blob([text], { type: "application/json" }), backupFilename());
       markBackupDone();
       const narrationText = backup.narration.length > 0 ? ` · 내레이션 ${backup.narration.length}개` : "";
+      // 받침 유무에 맞춰 목적격 조사를 고른다. (전체 백업 → 을, 선택 백업(1개) → 를)
+      const lastCode = label.trim().slice(-1).charCodeAt(0);
+      const hasBatchim = lastCode >= 0xac00 && lastCode <= 0xd7a3 && (lastCode - 0xac00) % 28 !== 0;
+      const objectParticle = hasBatchim ? "을" : "를";
       const message = savedToFolder
-        ? `${label}를 선택한 폴더에 저장했어요. 공연 ${selected.length}개 · 내 인형 ${backup.puppets.length}개${narrationText} · 설정 포함`
-        : `${label}를 내려받았어요. 공연 ${selected.length}개 · 내 인형 ${backup.puppets.length}개${narrationText} · 설정 포함`;
+        ? `${label}${objectParticle} 선택한 폴더에 저장했어요. 공연 ${selected.length}개 · 내 인형 ${backup.puppets.length}개${narrationText} · 설정 포함`
+        : `${label}${objectParticle} 내려받았어요. 공연 ${selected.length}개 · 내 인형 ${backup.puppets.length}개${narrationText} · 설정 포함`;
       announceGlobal(message);
       await refreshAndFocus("#data-title", { kind: "success", message });
     } catch (error) {

@@ -232,7 +232,7 @@ test.describe("그림자 인형극 스튜디오", () => {
     await download.saveAs(exportedPath);
     const exported = JSON.parse(await readFile(exportedPath, "utf8"));
     expect(exported.format).toBe("shadow-puppet");
-    expect(exported.version).toBe(1);
+    expect(exported.version).toBe(2);
     expect(exported.title).toBe("왕복 공연");
 
     await page.locator("#btn-back").click();
@@ -274,7 +274,7 @@ test.describe("그림자 인형극 스튜디오", () => {
     // PNG 시그니처 확인
     const head = await readFile(filePath);
     expect(head.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
-    await expect(page.locator("#editor-banners")).toContainText("포스터 PNG");
+    await expect(page.locator("#editor-banners")).toContainText("가로 포스터");
   });
 
   test("MediaRecorder 모킹으로 카운트다운·녹화·다운로드 흐름을 확인한다", async ({ page, browserName }, testInfo) => {

@@ -35,7 +35,7 @@
 
 ### 기술 품질
 - ESLint(typeScript-eslint)와 도메인 커버리지 80% 기준 도입, `npm run lint`·`npm run test:coverage`·`npm run test:all` 스크립트.
-- 새 기능 CSS를 `src/styles/features.css`로 분리, 초기 로딩 gzip 161.11KB(예산 170KB 이하), 외부 주소 0건.
+- 새 기능 CSS를 `src/styles/features.css`로 분리, 초기 로딩 gzip 161.18KB(예산 170KB 이하), 외부 주소 0건.
 - 단위 테스트 181개(11개 파일), 3차 E2E 명세 추가, `CHANGELOG.md` 도입.
 
 ## 2.0.0 — 2026-12-29

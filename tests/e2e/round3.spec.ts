@@ -32,8 +32,8 @@ test.describe("3차 개선 기능", () => {
   test("홈: 백업 알림·이전 버전 되돌리기·휴지통 이동과 복원·선택 백업", async ({ page }) => {
     await page.goto("/#/home");
     await expect(page.locator(".home-shell")).toBeVisible();
-    // 아직 백업한 적이 없으면 백업 알림이 보인다.
-    await expect(page.locator("#backup-reminder")).toBeVisible();
+    // 공연이 없을 때는 백업 알림이 없다.
+    await expect(page.locator("#backup-reminder")).toHaveCount(0);
 
     await newProject(page, "휴지통 공연");
     await page.locator("#stage-canvas").focus();
@@ -41,6 +41,8 @@ test.describe("3차 개선 기능", () => {
     await expect(page.locator(".kf-row")).toHaveCount(1);
     await waitForSaved(page);
     await goHome(page);
+    // 공연이 생겼고 아직 백업한 적이 없으면 백업 알림이 보인다.
+    await expect(page.locator("#backup-reminder")).toBeVisible();
 
     // 이전 버전 스냅샷: 키프레임을 넣기 전 저장본이 남아 있다.
     const card = page.locator(".show-card").filter({ hasText: "휴지통 공연" });
@@ -119,7 +121,7 @@ test.describe("3차 개선 기능", () => {
     await expect(gallery).toBeVisible();
     await expect(gallery.locator(".gallery-card")).toHaveCount(6);
     await gallery.locator("#gallery-subject").selectOption("음악");
-    await expect(gallery.locator(".gallery-card")).toHaveCount(1);
+    await expect(gallery.locator(".gallery-card")).toHaveCount(2);
     await gallery.locator("#gallery-subject").selectOption("");
     await gallery.locator("#gallery-search").fill("고양이");
     await expect(gallery.locator(".gallery-card")).toHaveCount(1);
@@ -166,7 +168,7 @@ test.describe("3차 개선 기능", () => {
 
     // 연출 탭: 배경·오프닝·BGM·페이드·카메라
     await page.locator("#tab-direction").click();
-    await page.locator('#direction-bg-grid button[data-bg-tone="forest"]').click();
+    await page.locator('.direction-bg-grid button[data-bg-tone="forest"]').click();
     await page.locator("#direction-intro-select").selectOption("title");
     await page.locator("#direction-bgm-select").selectOption("calm");
     await page.locator("#direction-fade").check();
@@ -182,7 +184,8 @@ test.describe("3차 개선 기능", () => {
     await page.locator("#tab-puppet").click();
     await expect(page.locator(".motion-preset-btn")).toHaveCount(6);
     await page.locator('.motion-preset-btn[data-motion-preset="wave"]').click();
-    await expect(page.locator(".kf-row")).toHaveCount(5);
+    // 기본 사람 인형은 두 팔이 있어 손 흔들기 프리셋이 키프레임 6개를 만든다.
+    await expect(page.locator(".kf-row")).toHaveCount(6);
 
     // 키프레임 다중 선택 → 복사 → 0.5초 뒤로 이동 → 선택 삭제
     const checks = page.locator(".kf-select-check");
@@ -192,7 +195,7 @@ test.describe("3차 개선 기능", () => {
     await page.locator("#btn-kf-shift-fwd").click();
     await expect(page.locator("#kf-time-" + (await checks.nth(0).getAttribute("data-kf-select")))).toHaveValue(/0\.50/);
     await page.locator("#btn-kf-delete-selected").click();
-    await expect(page.locator(".kf-row")).toHaveCount(3);
+    await expect(page.locator(".kf-row")).toHaveCount(4);
 
     // 설정: 고대비·큰 글씨·양언어·버전 표시
     await page.locator("#btn-settings").click();
@@ -255,15 +258,13 @@ test.describe("3차 개선 기능", () => {
   });
 
   test("정밀 렌더(Chromium WebCodecs): 세로 9:16 영상을 내려받는다", async ({ page, browserName }, testInfo) => {
+    test.setTimeout(180_000);
     test.skip(browserName !== "chromium", "WebCodecs 정밀 렌더는 Chromium에서만 검증한다.");
-    await page.addInitScript(() => {
-      // 정밀 렌더 지원 여부와 무관하게 이 시험은 Chromium의 WebCodecs를 사용한다.
-      (window as unknown as Record<string, unknown>).__preciseTest = true;
-    });
     await newProject(page, "정밀 렌더 시험");
-    await page.locator("#timeline-duration").fill("2");
+    // 공연 길이는 5초부터 줄일 수 있다.
+    await page.locator("#timeline-duration").fill("5");
     await page.locator("#timeline-duration").press("Tab");
-    await expect(page.locator("#transport-time")).toContainText("0:02.0");
+    await expect(page.locator("#transport-time")).toContainText("0:05.0");
 
     await page.getByTestId("open-record").click();
     await expect(page.locator("#record-canvas")).toBeVisible();
@@ -273,12 +274,12 @@ test.describe("3차 개선 기능", () => {
     await expect(page.locator("#record-canvas")).toHaveJSProperty("width", 720);
     await expect(page.locator("#record-canvas")).toHaveJSProperty("height", 1280);
 
-    const downloadPromise = page.waitForEvent("download", { timeout: 60_000 });
+    const downloadPromise = page.waitForEvent("download", { timeout: 120_000 });
     await page.getByTestId("record-start").click();
     const download = await downloadPromise;
     expect(download.suggestedFilename()).toMatch(/^shadow-puppet_\d{8}\.webm$/);
     await download.saveAs(testInfo.outputPath("precise-portrait.webm"));
-    await expect(page.locator("#record-result")).toContainText("정밀 렌더 완료", { timeout: 30_000 });
+    await expect(page.locator("#record-result")).toContainText("정밀 렌더 완료", { timeout: 60_000 });
     await expect(page.locator("#record-error")).toBeHidden();
     await page.locator("#record-close").click();
     await expect(page.locator("dialog[open]")).toHaveCount(0);
